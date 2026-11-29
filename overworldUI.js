@@ -585,10 +585,8 @@ export function buildPanelRows(game, ui, localOwnerId, names = {}) {
   header.push({ kind: "title", text: status.text, tone: status.canPlan ? "gold" : status.phase === "over" ? "good" : "muted" });
   const eco = summarizeEconomy(game, ui, localOwnerId);
   if (eco) {
-    const parts = [`Gold ${eco.gold}`];
-    if (eco.stagedCost > 0) parts.push(`−${eco.stagedCost} staged`);
-    parts.push(`+${eco.income} income`, `−${eco.salary} salaries`);
-    header.push(text(parts.join(" · "), eco.shortfall > 0 ? "warn" : "muted"));
+    header.push(text(`Gold ${eco.gold}${eco.stagedCost > 0 ? ` · ${eco.stagedCost} reserved for hiring` : ""}`, eco.shortfall > 0 ? "warn" : "muted"));
+    header.push(text(`Income +${eco.income} · Salaries −${eco.salary} per turn`, eco.shortfall > 0 ? "warn" : "muted"));
     if (eco.shortfall > 0) header.push(text(`Short by ${eco.shortfall}: debt grows and troops may desert`, "warn"));
     else if (eco.debt > 0) header.push(text(`Debt ${eco.debt} · desertion risk ${Math.round(eco.desertionPerMille / 10)}%`, "warn"));
   }
@@ -651,7 +649,7 @@ function appendActorRows(body, game, ui, localOwnerId, actor, canPlan, names) {
   body.push(buttons(DIRS.map((d) => ({ id: `face:${d}`, label: d, enabled: canPlan, selected: d === chosen }))));
   body.push(
     buttons([
-      { id: "cancel_move", label: "Cancel move", enabled: canPlan && !!move },
+      { id: "cancel_move", label: "Cancel", enabled: canPlan && !!move },
       { id: "center", label: "Center", enabled: true },
       { id: "deselect", label: "Deselect", enabled: true },
     ])
@@ -1923,7 +1921,7 @@ export function overworldUISelfTest() {
   eq(handleButton(dlg, two, "p1", "detach_ok", layoutW).ui.staged[0].count, 2, "detach confirmed");
   let hv = handleButton(villageUi, g, "p1", "hire_inc", layoutW).ui;
   hv = handleButton(hv, g, "p1", "hire_ok", layoutW).ui;
-  eq(hv.staged[0], { type: "hire", villageId: myVillage.id, typeId: "swordsman", count: 2 }, "hire from the panel");
+  eq(hv.staged[0], { type: "hire", villageId: myVillage.id, typeId: hireOptions(g, "p1", myVillage)[0].id, count: 2 }, "hire from the panel (the first offered type is preselected)");
 
   // --- Status ---
   eq(getTurnStatus(g, ui, "p1").phase, "planning", "planning");
@@ -1960,7 +1958,11 @@ export function overworldUISelfTest() {
     canvas: fake,
     game: game1,
     localOwnerId: "p1",
-    getBattleMarkers: () => [{ battleId: "bx", worldPosition: { x: 300, y: 300 }, over: false, windowState: "closed", unread: false, title: "Battle" }],
+    // A battle a little way from the player's army, so it is on screen.
+    getBattleMarkers: () => {
+      const w = game1.world.armies.find((a) => a.ownerId === "p1");
+      return [{ battleId: "bx", worldPosition: { x: w.x + 80, y: w.y + 80 }, over: false, windowState: "closed", unread: false, title: "Battle" }];
+    },
     onSubmit: (o) => submitted.push(o),
     onToggleBattle: (id) => toggled.push(id),
     width: 960,
