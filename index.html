@@ -63,3 +63,39 @@ Phase 4: online and menus
 next: overworldUI.js
 main.js
 index.html
+
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <!-- viewport-fit=cover lets the game use the whole screen on phones with notches -->
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#0f1418">
+  <title>World Battle</title>
+  <!-- No favicon file yet: an empty one stops the browser asking for it. -->
+  <link rel="icon" href="data:,">
+  <style>
+    html, body { height: 100%; margin: 0; background: #0f1418; color: #e8edf3;
+      font: 14px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+    #app { position: fixed; inset: 0; overflow: hidden; }
+    /* Shown until main.js has started (and if it fails to start). */
+    #boot { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+      text-align: center; padding: 24px; box-sizing: border-box; color: #8b98a8; }
+    #boot strong { color: #e8edf3; }
+    canvas { touch-action: none; }
+  </style>
+</head>
+<body>
+  <div id="app">
+    <div id="boot">
+      <p><strong>World Battle</strong><br>Loading…<br>
+      <small>If this message stays, open the page through a web server
+      (for example GitHub Pages), not by double-clicking the file:
+      browsers do not allow JavaScript modules from <code>file://</code>.</small></p>
+    </div>
+  </div>
+  <noscript><p style="padding:24px">This game needs JavaScript.</p></noscript>
+  <script type="module" src="./main.js"></script>
+</body>
+</html>
