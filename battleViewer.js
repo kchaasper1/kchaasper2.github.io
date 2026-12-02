@@ -706,7 +706,11 @@ export function createBattleViewer({
     const out = new Map();
     for (const r of Object.values(g.battles)) out.set(r.id, r);
     if (O.KEEP_LAST_TURN && g.lastTurn) for (const r of Object.values(g.lastTurn.battles)) if (!out.has(r.id)) out.set(r.id, r);
-    for (const [id, r] of [...out]) if (!canWatch(g, viewerOwnerId, r)) out.delete(id);
+    for (const [id, r] of [...out]) {
+      // A record without its starting state and actions (a trimmed save) cannot be replayed.
+      const replayable = r.initial && Array.isArray(r.actions);
+      if (!replayable || !canWatch(g, viewerOwnerId, r)) out.delete(id);
+    }
     return out;
   }
 
