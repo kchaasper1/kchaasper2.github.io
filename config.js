@@ -516,6 +516,24 @@ export const CONFIG = deepFreeze({
   },
 
   // ---------------------------------------------------------------
+  // Saving (saveData.js)
+  // ---------------------------------------------------------------
+  SAVE: {
+    // Prefix of every key the game writes to the browser's storage.
+    APP_ID: "worldbattle",
+    // The slot the game writes by itself after every change, and the slots
+    // the player can save to by hand.
+    AUTOSAVE_SLOT: "auto",
+    MANUAL_SLOTS: ["slot1", "slot2", "slot3"],
+    // Wait this long after a change before autosaving (milliseconds), so a
+    // burst of changes makes one write.
+    AUTOSAVE_DELAY_MS: 400,
+    // Keep last turn's battle replays in saves. A game is only a few KB, so
+    // this is on; turn it off if saves ever get large.
+    KEEP_LAST_TURN_REPLAYS: true,
+  },
+
+  // ---------------------------------------------------------------
   // Auth and saves
   // ---------------------------------------------------------------
   AUTH: {
