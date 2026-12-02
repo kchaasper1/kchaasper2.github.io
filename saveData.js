@@ -698,6 +698,7 @@ export async function saveDataSelfTest() {
   eq((await saves.saveGame("auto", { ...g, turn: -1 })).code, "invalid_game", "invalid games are not saved");
 
   // Continuing a loaded game gives exactly the same result (determinism)
+  clock += 1000;
   await saves.saveGame("slot1", mid);
   const midLoaded = (await saves.loadGame("slot1")).game;
   eq(JSON.stringify(playOut(midLoaded)), JSON.stringify(playOut(mid)), "a game saved in a battle continues identically");
