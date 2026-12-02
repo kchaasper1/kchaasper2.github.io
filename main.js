@@ -1,8 +1,11 @@
 // main.js
 // The application: builds the screens, starts a game and runs the turn loop.
 // This version is a LOCAL game against the AI (World Battle vs AI): no
-// Firebase, no sign-in, no saved progress yet. The online scripts will plug
-// into the same places (see the notes marked ONLINE).
+// Firebase and no sign-in yet. Games are saved in the browser (saveData.js):
+// the game autosaves after every change and is resumed the next time the page
+// opens, there are three manual slots in the menu, and the player's profile
+// (unlocks, games won and lost) is kept. The online scripts will plug into
+// the same places (see the notes marked ONLINE).
 //
 // ---------------------------------------------------------------
 // WHAT HAPPENS
@@ -24,7 +27,8 @@
 //  5. When the turn is done, a short REPORT says what happened.
 //  6. Eliminate the enemy to win. Lose your armies and villages and you lose.
 //
-// MENU (the ☰ button): new game, same map again, copy the map code, help.
+// MENU (the ☰ button): new game, same map again, save and load, copy the map
+// code, help.
 //
 // ONLINE (later): matchSync.js will replace the local calls in submitTurn()
 // and onBattleAction() (send the orders/actions, receive the others'), and
@@ -44,12 +48,14 @@ import { getUnitType } from "./unitTypes.js";
 import { createOverworldUI } from "./overworldUI.js";
 import { createBattleUI } from "./battleUI.js";
 import { createBattleViewer, createBattleFeed, battleWorldPosition } from "./battleViewer.js";
+import { createSaveManager, createBestBackend, recordGameResult, describeSave } from "./saveData.js";
 
 export const HUMAN = "p1";
 const ENEMY = CONFIG.MAP_GENERATION.ENEMY_OWNER_ID;
 const AI_OWNERS = [ENEMY, MONSTER_OWNER];
 export const NAMES = { [HUMAN]: "You", [ENEMY]: "Raiders", [MONSTER_OWNER]: "Monsters" };
 
+const SAVE = CONFIG.SAVE;
 const BAR_H = 44; // the top bar of the battle screen
 const BATTLE_STEP_MS = 450; // how long each action of a battle is shown
 const FONT = "system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif";
@@ -157,8 +163,11 @@ export function pendingBattlesOf(game, ownerId) {
 
 // root     the element to fill (the page's #app)
 // doc, win the document and window (injectable for tests)
-// seed     map seed (default: #seed=... in the address, else random)
-export function createApp({ root, doc = typeof document !== "undefined" ? document : null, win = typeof window !== "undefined" ? window : null, seed, enableLoop = true }) {
+// seed         map seed (default: #seed=... in the address, else random)
+// saves        a saveData.js manager (autosave, slots, profile), or null
+// profile      the player's profile (its unlocks decide what can be hired)
+// initialGame  a game to resume instead of starting a new one
+export function createApp({ root, doc = typeof document !== "undefined" ? document : null, win = typeof window !== "undefined" ? window : null, seed, enableLoop = true, saves = null, profile: initialProfile = null, initialGame = null, startupMessage = null }) {
   if (!doc) throw new Error("main: needs a document");
 
   // ----- small DOM helpers -----
@@ -212,11 +221,19 @@ export function createApp({ root, doc = typeof document !== "undefined" ? docume
   menu.append(
     button("New game", () => newGame(), "display:block;width:100%;margin-bottom:6px;"),
     button("Same map again", () => newGame(currentSeed), "display:block;width:100%;margin-bottom:6px;"),
+    ...(saves
+      ? [
+          button("Save game…", () => openSlots("save"), "display:block;width:100%;margin-bottom:6px;"),
+          button("Load game…", () => openSlots("load"), "display:block;width:100%;margin-bottom:6px;"),
+        ]
+      : []),
     button("Copy map code", () => copySeed(), "display:block;width:100%;margin-bottom:6px;"),
     button("How to play", () => (menuHelp.style.display = menuHelp.style.display === "none" ? "block" : "none"), "display:block;width:100%;"),
     menuHelp,
     menuSeed
   );
+
+  const slotsPanel = h("div", `${cardCss}position:absolute;left:8px;top:48px;z-index:22;padding:12px;display:none;width:min(360px,92%);box-sizing:border-box;`);
 
   const report = h("div", `${cardCss}position:absolute;left:8px;top:48px;z-index:19;padding:10px 12px;max-width:min(320px,70%);display:none;`);
   const reportTitle = h("div", "font-weight:700;margin-bottom:6px;");
@@ -237,7 +254,7 @@ export function createApp({ root, doc = typeof document !== "undefined" ? docume
   );
   gameOver.appendChild(gameOverCard);
 
-  shell.append(menuBtn, menu, report, toastBox, battleScreen, gameOver);
+  shell.append(menuBtn, menu, slotsPanel, report, toastBox, battleScreen, gameOver);
   root.appendChild(shell);
 
   // ----- state -----
@@ -254,6 +271,10 @@ export function createApp({ root, doc = typeof document !== "undefined" ? docume
   let overShown = false;
   let autoPlaying = false;
   let toastTimer = null;
+  let profile = initialProfile;
+  let resultRecorded = false;
+  let saveTimer = null;
+  let saveWarned = false;
   let frame = null;
   let lastTime = null;
   let destroyed = false;
@@ -273,6 +294,7 @@ export function createApp({ root, doc = typeof document !== "undefined" ? docume
   }
 
   function toggleMenu() {
+    slotsPanel.style.display = "none";
     menu.style.display = menu.style.display === "none" ? "block" : "none";
   }
 
@@ -287,7 +309,8 @@ export function createApp({ root, doc = typeof document !== "undefined" ? docume
   function newGame(useSeed) {
     const s = useSeed || randomSeed();
     const map = generateWorldBattle({ seed: s, mode: "ai", players: [{ ownerId: HUMAN }] });
-    loadGame(createGame({ map }), s);
+    // What the player has unlocked on their profile can be hired in this game.
+    loadGame(createGame({ map, unlocked: { [HUMAN]: profile ? profile.unlocks : [] } }), s);
   }
 
   // Replaces the current game (used by newGame; also handy for tests/saves).
@@ -297,10 +320,12 @@ export function createApp({ root, doc = typeof document !== "undefined" ? docume
     seen.clear();
     pendingReport = null;
     overShown = false;
+    resultRecorded = false;
     autoPlaying = false;
     report.style.display = "none";
     gameOver.style.display = "none";
     menu.style.display = "none";
+    slotsPanel.style.display = "none";
     game = g;
     currentSeed = String(s);
     reportedTurn = game.lastTurn ? game.lastTurn.turn : 0;
@@ -425,6 +450,100 @@ export function createApp({ root, doc = typeof document !== "undefined" ? docume
     }
     if (viewing) updateBattleControls();
     else showEndMessages();
+    scheduleSave();
+  }
+
+  // ----- saving -----
+  // The game saves itself shortly after every change. When it is over, the
+  // result is counted on the profile and the autosave is removed, so the next
+  // visit starts a fresh game.
+  function scheduleSave() {
+    if (!saves || !game || !win) return;
+    if (game.over) {
+      finishSaves();
+      return;
+    }
+    if (saveTimer) win.clearTimeout(saveTimer);
+    saveTimer = win.setTimeout(() => {
+      saveTimer = null;
+      flushSave();
+    }, SAVE.AUTOSAVE_DELAY_MS);
+  }
+
+  async function flushSave() {
+    if (saveTimer && win) {
+      win.clearTimeout(saveTimer);
+      saveTimer = null;
+    }
+    if (!saves || !game || game.over) return { ok: false, code: "nothing_to_save" };
+    const res = await saves.saveGame(SAVE.AUTOSAVE_SLOT, game);
+    if (!res.ok && !saveWarned) {
+      saveWarned = true;
+      toast(`Could not save your game: ${res.reason}`, 7000);
+    }
+    return res;
+  }
+
+  async function finishSaves() {
+    if (resultRecorded) return;
+    resultRecorded = true;
+    if (saveTimer && win) {
+      win.clearTimeout(saveTimer);
+      saveTimer = null;
+    }
+    await saves.deleteGame(SAVE.AUTOSAVE_SLOT);
+    const outcome = game.winnerOwnerId === HUMAN ? "won" : game.winnerOwnerId === null ? "draw" : "lost";
+    const res = await saves.updateProfile((p) => recordGameResult(p, outcome));
+    if (res.ok) profile = res.profile;
+  }
+
+  // The "Save game…" and "Load game…" lists.
+  async function openSlots(mode) {
+    menu.style.display = "none";
+    slotsPanel.textContent = "";
+    slotsPanel.style.display = "block";
+    slotsPanel.appendChild(h("div", "font-weight:700;margin-bottom:8px;", {}, mode === "save" ? "Save game" : "Load game"));
+    const metas = await saves.listGames();
+    const slots = mode === "save" ? SAVE.MANUAL_SLOTS : [SAVE.AUTOSAVE_SLOT, ...SAVE.MANUAL_SLOTS];
+    for (const slot of slots) {
+      const meta = metas.find((m) => m.slot === slot);
+      const label = slot === SAVE.AUTOSAVE_SLOT ? "Autosave" : `Slot ${slot.replace(/\D+/g, "") || slot}`;
+      const row = h("div", "display:flex;align-items:center;gap:6px;margin-bottom:6px;");
+      const info = h("div", "flex:1;min-width:0;");
+      info.append(h("div", "font-weight:600;", {}, label), h("div", "color:#8b98a8;font-size:12px;", {}, meta ? describeSave(meta) : "Empty"));
+      row.appendChild(info);
+      if (mode === "save") {
+        row.appendChild(
+          button(meta ? "Overwrite" : "Save", async () => {
+            const res = await saves.saveGame(slot, game);
+            slotsPanel.style.display = "none";
+            toast(res.ok ? `Saved to ${label}` : `Could not save: ${res.reason}`);
+          })
+        );
+      } else if (meta) {
+        row.appendChild(
+          button("Load", async () => {
+            const res = await saves.loadGame(slot);
+            if (!res.ok) {
+              toast(res.reason, 7000);
+              return;
+            }
+            loadGame(res.game);
+            toast(`Loaded ${label}`);
+          })
+        );
+        if (slot !== SAVE.AUTOSAVE_SLOT) {
+          row.appendChild(
+            button("✕", async () => {
+              await saves.deleteGame(slot);
+              openSlots(mode);
+            }, "min-width:32px;padding:0 8px;")
+          );
+        }
+      }
+      slotsPanel.appendChild(row);
+    }
+    slotsPanel.appendChild(button("Close", () => (slotsPanel.style.display = "none"), "margin-top:4px;"));
   }
 
   function showEndMessages() {
@@ -584,14 +703,35 @@ export function createApp({ root, doc = typeof document !== "undefined" ? docume
   }
   const onResize = () => layout();
   if (win && win.addEventListener) win.addEventListener("resize", onResize);
+  // A page that is closing or hidden saves what it has right away.
+  const onLeave = () => {
+    if (saves && game && !game.over) flushSave();
+  };
+  if (win && win.addEventListener) win.addEventListener("pagehide", onLeave);
+  const onVisibility = () => {
+    if (doc.visibilityState === "hidden") onLeave();
+  };
+  if (doc.addEventListener) doc.addEventListener("visibilitychange", onVisibility);
 
   // ----- go -----
-  newGame(seed || (win && win.location ? seedFromAddress(win.location.hash + win.location.search) : null) || undefined);
+  if (saves && !saves.persistent) {
+    toast("Your browser blocks saving. Your progress will be lost when you close the page.", 9000);
+  }
+  if (initialGame) {
+    loadGame(initialGame);
+    toast(`Resumed your game (turn ${initialGame.turn})`);
+  } else {
+    newGame(seed || (win && win.location ? seedFromAddress(win.location.hash + win.location.search) : null) || undefined);
+  }
+  if (startupMessage) toast(startupMessage, 7000);
   if (enableLoop && win && win.requestAnimationFrame) frame = win.requestAnimationFrame(loop);
 
   return {
     getGame: () => game,
     getSeed: () => currentSeed,
+    getProfile: () => profile,
+    // Saves right now (the autosave normally waits a moment). Returns a promise.
+    flushSave,
     newGame,
     loadGame,
     submitTurn,
@@ -614,7 +754,12 @@ export function createApp({ root, doc = typeof document !== "undefined" ? docume
     }),
     destroy() {
       destroyed = true;
-      if (win && win.removeEventListener) win.removeEventListener("resize", onResize);
+      if (win && win.removeEventListener) {
+        win.removeEventListener("resize", onResize);
+        win.removeEventListener("pagehide", onLeave);
+      }
+      if (doc.removeEventListener) doc.removeEventListener("visibilitychange", onVisibility);
+      if (saveTimer && win) win.clearTimeout(saveTimer);
       if (frame !== null && win && win.cancelAnimationFrame) win.cancelAnimationFrame(frame);
       if (overworld) overworld.destroy();
       if (viewer) viewer.destroy();
@@ -681,11 +826,23 @@ export function mainSelfTest() {
 // Starting in the browser
 // ---------------------------------------------------------------
 
-export function startApp() {
+export async function startApp() {
   const root = document.getElementById("app");
   if (!root) return null;
   try {
-    return createApp({ root });
+    // Saved progress lives in the browser. If it is blocked, the game still
+    // runs but warns that nothing will be kept.
+    const saves = createSaveManager({ backend: createBestBackend(window) });
+    const profile = await saves.loadProfile();
+    const wantsSeed = seedFromAddress(window.location.hash + window.location.search);
+    let initialGame = null;
+    let startupMessage = null;
+    if (!wantsSeed) {
+      const last = await saves.loadGame(SAVE.AUTOSAVE_SLOT);
+      if (last.ok && !last.game.over) initialGame = last.game;
+      else if (!last.ok && last.code !== "not_found") startupMessage = `Your last game could not be loaded (${last.reason}). Starting a new one.`;
+    }
+    return createApp({ root, saves, profile, initialGame, startupMessage });
   } catch (err) {
     console.error(err);
     root.textContent = "";
@@ -698,5 +855,7 @@ export function startApp() {
 }
 
 if (typeof document !== "undefined" && typeof window !== "undefined" && document.getElementById("app") && !window.__NO_AUTOSTART__) {
-  window.app = startApp();
+  startApp().then((app) => {
+    window.app = app;
+  });
 }
