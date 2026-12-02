@@ -52,7 +52,7 @@ Phase 3: overworld
 20. overworldUI.js (later3 adition)     check
 
 Phase 4: online and menus
-21. firebase.js: setup for the new project
+21. firebase.js: setup for the new project     check
 22. auth.js: anonymous start, Google upgrade
 23. saveData.js: unlockables and campaign progress     check
 24. matchSync.js: PvP match records, orders, replay, presence, reconnect
