@@ -463,7 +463,9 @@ export async function runFirebaseCheck(fb) {
   }
 
   const backend = createFirestoreBackend({ fb });
-  const key = `__check__:${Date.now()}`;
+  // (Firestore reserves ids that start and end with two underscores, so the
+  // test key avoids that shape.)
+  const key = `check-${Date.now()}`;
   const text = "check";
   try {
     await backend.set(key, text);
@@ -479,7 +481,7 @@ export async function runFirebaseCheck(fb) {
     fail("Read from Firestore", e.cause || e);
   }
   try {
-    const found = await backend.keys("__check__:");
+    const found = await backend.keys("check-");
     add("Search by key prefix", found.includes(key), found.includes(key) ? "The prefix search works" : "The prefix search did not find the document");
   } catch (e) {
     fail("Search by key prefix", e.cause || e);
