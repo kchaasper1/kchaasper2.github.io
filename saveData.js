@@ -546,6 +546,26 @@ export function createSaveManager({ backend, appId = SV.APP_ID, now = () => Date
       return createProfile(now());
     },
 
+    // Like loadProfile, but tells you when the storage could not be read, so
+    // that nothing is overwritten after a failed read (used when syncing with
+    // the cloud). Returns { ok: true, profile, found } or { ok: false, code, reason }.
+    async readProfile() {
+      let text;
+      try {
+        text = await backend.get(PROFILE_KEY);
+      } catch (e) {
+        return fail("unavailable", "The profile could not be read.");
+      }
+      if (text === null || text === undefined) return { ok: true, profile: createProfile(now()), found: false };
+      try {
+        const parsed = JSON.parse(text);
+        if (parsed && parsed.kind === "profile") return { ok: true, profile: sanitizeProfile(parsed.data, now()), found: true };
+      } catch (e) {
+        /* falls through to the damaged case */
+      }
+      return fail("corrupt", "The saved profile is damaged.");
+    },
+
     async saveProfile(profile) {
       const clean = sanitizeProfile(profile, now());
       try {
@@ -792,6 +812,16 @@ export async function saveDataSelfTest() {
   const m = mergeProfiles(a, b);
   eq([m.unlocks, m.campaign.completed.m1, m.stats.gamesPlayed, m.stats.wins, m.createdAt, m.updatedAt], [["u1", "u2"], { stars: 3, bestTurn: 12 }, 2, 1, 1, 20], "merging keeps the best of both");
   eq(mergeProfiles(a, a).unlocks, a.unlocks, "merging with itself changes nothing");
+
+  // --- Strict profile read ---
+  const strict = createSaveManager({ backend: createMemoryBackend(), now });
+  eq((await strict.readProfile()).found, false, "no profile yet: found is false");
+  await strict.saveProfile(unlock(createProfile(1), "u", 2));
+  eq([(await strict.readProfile()).found, (await strict.readProfile()).profile.unlocks], [true, ["u"]], "a saved profile is found");
+  await strict.backend.set(`${SV.APP_ID}:profile`, "garbage");
+  eq((await strict.readProfile()).code, "corrupt", "a damaged profile is reported");
+  const broken = createSaveManager({ backend: { name: "x", persistent: true, async get() { throw new Error("offline"); }, async set() {}, async remove() {}, async keys() { return []; } }, now });
+  eq((await broken.readProfile()).code, "unavailable", "an unreadable store is reported, not treated as empty");
 
   // --- Profile in storage ---
   const ps = createSaveManager({ backend: createMemoryBackend(), now });
