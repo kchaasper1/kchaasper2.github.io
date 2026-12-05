@@ -585,6 +585,22 @@ export function createSaveManager({ backend, appId = SV.APP_ID, now = () => Date
       return res.ok ? { ok: true, profile: res.profile } : res;
     },
 
+    // Removes everything this game stored: every save, the profile and the
+    // slot list. For "forget this device" (for example when signing out on a
+    // shared computer). Returns { ok, removed }.
+    async clearAll() {
+      let removed = 0;
+      try {
+        for (const key of await backend.keys(`${appId}:`)) {
+          await backend.remove(key);
+          removed++;
+        }
+      } catch (e) {
+        return fail("unavailable", "The browser did not allow deleting the data.");
+      }
+      return { ok: true, removed };
+    },
+
     // ----- backup and moving between devices -----
     // what: "profile" or a slot name. Returns { ok, text } (JSON text).
     async exportData(what) {
@@ -831,6 +847,15 @@ export async function saveDataSelfTest() {
   eq((await ps.loadProfile()).unlocks, ["unlock_archers"], "and it persists");
   await ps.backend.set(`${SV.APP_ID}:profile`, "garbage");
   eq((await ps.loadProfile()).unlocks, [], "a damaged profile starts again instead of blocking the game");
+
+  // --- Forgetting everything ---
+  const wipe = createSaveManager({ backend: createMemoryBackend(), now });
+  await wipe.saveGame("auto", g);
+  await wipe.updateProfile((x) => unlock(x, "u", now()));
+  await wipe.backend.set("other-app:keep", "me");
+  const cleared = await wipe.clearAll();
+  eq([cleared.ok, cleared.removed >= 3], [true, true], "clearAll removes this game's data");
+  eq([(await wipe.listGames()).length, (await wipe.loadProfile()).unlocks, await wipe.backend.get("other-app:keep")], [0, [], "me"], "and nothing else");
 
   // --- Export and import ---
   const src = createSaveManager({ backend: createMemoryBackend(), now });
