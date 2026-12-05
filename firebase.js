@@ -105,6 +105,8 @@ const EXPLAIN = {
   "auth/credential-already-in-use": ["That Google account already belongs to another player.", "Sign in with that account instead of linking it."],
   "auth/account-exists-with-different-credential": ["An account with this email already exists with another sign-in method.", "Sign in with the original method."],
   "auth/too-many-requests": ["Too many attempts. Please wait a moment.", "Try again in a few minutes."],
+  "auth/web-storage-unsupported": ["This browser is blocking the storage that sign-in needs.", "Allow cookies and site data for this site, or leave private browsing mode."],
+  "auth/user-disabled": ["This account has been disabled.", "Contact the game's owner."],
   "permission-denied": ["The cloud refused the request.", "Publish the security rules (FIRESTORE_RULES in firebase.js) and make sure you are signed in."],
   unauthenticated: ["You are not signed in.", "Sign in first."],
   unavailable: ["The cloud cannot be reached right now.", "Check your connection. The game keeps working offline and will sync later."],
@@ -513,24 +515,110 @@ import { generateWorldBattle } from "./mapGenerator.js";
 import { createGame } from "./turnResolver.js";
 
 // A small in-memory stand-in for the three SDK files, with the same shapes
-// the real SDK returns for the functions this file uses.
+// the real SDK returns for the functions this project uses. Options:
+//   importFails      loading the SDK fails (offline)
+//   anonDisabled     anonymous sign-in is turned off in the console
+//   failReads / failWrites   a Firestore error code to throw
+//   google           { uid, email, displayName } of the Google account the
+//                    player picks in the pop-up
+//   googleLinkedTo   uid of an EXISTING player that already owns that Google
+//                    account (linking then fails with credential-already-in-use)
+//   popupError       an auth error code the pop-up fails with
+//   noCredential     the conflict error carries no credential
+//   credentialError  signInWithCredential fails with this code
 export function makeFakeSdk(opts = {}) {
   const store = new Map();
+  const listeners = [];
   const auth = { currentUser: null };
-  const calls = { imports: [], signIns: 0 };
-  const err = (code) => Object.assign(new Error(`fake ${code}`), { code });
+  const calls = { imports: [], signIns: 0, popups: 0, credentialSignIns: 0, signOuts: 0 };
+  let anonCount = 0;
+  const err = (code, extra = {}) => Object.assign(new Error(`fake ${code}`), { code }, extra);
+  const notify = () => listeners.slice().forEach((cb) => Promise.resolve().then(() => cb(auth.currentUser)));
+  const setUser = (u) => {
+    auth.currentUser = u;
+    notify();
+  };
+  const google = () => opts.google || { uid: "uid_google_1", email: "ana@example.com", displayName: "Ana" };
+  const makeAnon = () => {
+    anonCount++;
+    return { uid: anonCount === 1 ? "uid_abcdef123" : `uid_anon_${anonCount}`, isAnonymous: true, providerData: [], displayName: null, email: null, photoURL: null };
+  };
+  const googleUser = (uid) => ({
+    uid,
+    isAnonymous: false,
+    providerData: [{ providerId: "google.com", email: google().email, displayName: google().displayName }],
+    displayName: google().displayName,
+    email: google().email,
+    photoURL: null,
+  });
+  class GoogleAuthProvider {
+    constructor() {
+      this.providerId = "google.com";
+    }
+    setCustomParameters(p) {
+      this.params = p;
+    }
+    static credentialFromError(e) {
+      return e && e.customData && e.customData.credential ? e.customData.credential : null;
+    }
+  }
+
   const appMod = { initializeApp: (cfg) => ({ cfg }), getApps: () => [], getApp: () => ({}) };
   const authMod = {
     getAuth: () => auth,
+    GoogleAuthProvider,
     onAuthStateChanged: (a, cb) => {
+      listeners.push(cb);
       Promise.resolve().then(() => cb(auth.currentUser));
-      return () => {};
+      return () => {
+        const i = listeners.indexOf(cb);
+        if (i >= 0) listeners.splice(i, 1);
+      };
     },
     signInAnonymously: async () => {
-      calls.signIns++;
       if (opts.anonDisabled) throw err("auth/operation-not-allowed");
-      auth.currentUser = { uid: "uid_abcdef123", isAnonymous: true };
-      return { user: auth.currentUser };
+      if (auth.currentUser && auth.currentUser.isAnonymous) return { user: auth.currentUser };
+      calls.signIns++;
+      const u = makeAnon();
+      setUser(u);
+      return { user: u };
+    },
+    // The pop-up functions start the pop-up SYNCHRONOUSLY (calls.popups goes up
+    // before any await), like the real ones must for browsers to allow it.
+    linkWithPopup: (user, provider) => {
+      calls.popups++;
+      return (async () => {
+        if (opts.popupError) throw err(opts.popupError);
+        if (opts.googleLinkedTo) {
+          throw err("auth/credential-already-in-use", { customData: { email: google().email, credential: opts.noCredential ? null : { providerId: "google.com", token: "tok" } } });
+        }
+        user.isAnonymous = false;
+        user.providerData = [{ providerId: "google.com", email: google().email, displayName: google().displayName }];
+        user.displayName = google().displayName;
+        user.email = google().email;
+        setUser(user);
+        return { user };
+      })();
+    },
+    signInWithPopup: (a, provider) => {
+      calls.popups++;
+      return (async () => {
+        if (opts.popupError) throw err(opts.popupError);
+        const u = googleUser(opts.googleLinkedTo || google().uid);
+        setUser(u);
+        return { user: u };
+      })();
+    },
+    signInWithCredential: async () => {
+      calls.credentialSignIns++;
+      if (opts.credentialError) throw err(opts.credentialError);
+      const u = googleUser(opts.googleLinkedTo);
+      setUser(u);
+      return { user: u };
+    },
+    signOut: async () => {
+      calls.signOuts++;
+      setUser(null);
     },
   };
   const fsMod = {
@@ -569,7 +657,7 @@ export function makeFakeSdk(opts = {}) {
     if (opts.importFails) throw new Error("Failed to fetch");
     return url.endsWith("firebase-app.js") ? appMod : url.endsWith("firebase-auth.js") ? authMod : fsMod;
   };
-  return { importer, store, auth, calls };
+  return { importer, store, auth, calls, setUser };
 }
 
 export async function firebaseSelfTest() {
