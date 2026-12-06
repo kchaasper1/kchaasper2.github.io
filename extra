@@ -57,6 +57,6 @@ Phase 4: online and menus
 23. auth.js: anonymous start, Google upgrade     check
 24. saveData.js: unlockables and campaign progress     check
 25. matchSync.js: PvP match records, orders, replay, presence, reconnect
-26. menu.js: main menu and mode select
+26. menu.js: main menu and mode select     check
 27. main.js: wires everything together     check
 28. index.html (later4 adition)     check
