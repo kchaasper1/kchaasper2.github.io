@@ -1,11 +1,15 @@
 // main.js
 // The application: builds the screens, starts a game and runs the turn loop.
-// This version is a LOCAL game against the AI (World Battle vs AI): no
-// Firebase and no sign-in yet. Games are saved in the browser (saveData.js):
-// the game autosaves after every change and is resumed the next time the page
-// opens, there are three manual slots in the menu, and the player's profile
-// (unlocks, games won and lost) is kept. The online scripts will plug into
-// the same places (see the notes marked ONLINE).
+// This version is a game against the AI (World Battle vs AI) for one player.
+// Games are saved in the browser (saveData.js): the game autosaves after every
+// change and is resumed the next time the page opens, there are three manual
+// slots in the menu, and the player's profile (unlocks, games won and lost) is
+// kept. When firebaseConfig.js is filled in, saves and the profile are also
+// mirrored to the cloud (firebase.js), and the menu gets an ACCOUNT section
+// (auth.js): the player starts as a guest and can sign in with Google to keep
+// their progress on any device. Without it, everything works offline exactly
+// as before. Multiplayer (matchSync.js) will plug into the places marked
+// ONLINE.
 //
 // ---------------------------------------------------------------
 // WHAT HAPPENS
@@ -27,8 +31,8 @@
 //  5. When the turn is done, a short REPORT says what happened.
 //  6. Eliminate the enemy to win. Lose your armies and villages and you lose.
 //
-// MENU (the ☰ button): new game, same map again, save and load, copy the map
-// code, help.
+// MENU (the ☰ button): account, new game, same map again, save and load, copy
+// the map code, help.
 //
 // ONLINE (later): matchSync.js will replace the local calls in submitTurn()
 // and onBattleAction() (send the orders/actions, receive the others'), and
@@ -49,6 +53,8 @@ import { createOverworldUI } from "./overworldUI.js";
 import { createBattleUI } from "./battleUI.js";
 import { createBattleViewer, createBattleFeed, battleWorldPosition } from "./battleViewer.js";
 import { createSaveManager, createBestBackend, recordGameResult, describeSave } from "./saveData.js";
+import { getFirebase, createCloudSaveManager, explainFirebaseError } from "./firebase.js";
+import { createAuth, describeAccount } from "./auth.js";
 
 export const HUMAN = "p1";
 const ENEMY = CONFIG.MAP_GENERATION.ENEMY_OWNER_ID;
@@ -167,7 +173,8 @@ export function pendingBattlesOf(game, ownerId) {
 // saves        a saveData.js manager (autosave, slots, profile), or null
 // profile      the player's profile (its unlocks decide what can be hired)
 // initialGame  a game to resume instead of starting a new one
-export function createApp({ root, doc = typeof document !== "undefined" ? document : null, win = typeof window !== "undefined" ? window : null, seed, enableLoop = true, saves = null, profile: initialProfile = null, initialGame = null, startupMessage = null }) {
+// auth         an auth.js controller (guest / Google account), or null
+export function createApp({ root, doc = typeof document !== "undefined" ? document : null, win = typeof window !== "undefined" ? window : null, seed, enableLoop = true, saves = null, profile: initialProfile = null, initialGame = null, startupMessage = null, auth = null }) {
   if (!doc) throw new Error("main: needs a document");
 
   // ----- small DOM helpers -----
@@ -254,7 +261,23 @@ export function createApp({ root, doc = typeof document !== "undefined" ? docume
   );
   gameOver.appendChild(gameOverCard);
 
-  shell.append(menuBtn, menu, slotsPanel, report, toastBox, battleScreen, gameOver);
+  // Account section at the top of the menu (only with auth)
+  const accountBox = h("div", "margin-bottom:10px;padding-bottom:10px;border-bottom:1px solid #2e3946;");
+  const accountTitle = h("div", "font-weight:700;");
+  const accountDetail = h("div", "color:#8b98a8;font-size:12px;margin:2px 0 8px;max-width:260px;line-height:1.4;");
+  const accountButtons = h("div", "display:flex;flex-wrap:wrap;gap:6px;");
+  accountBox.append(accountTitle, accountDetail, accountButtons);
+  if (auth) menu.prepend(accountBox);
+
+  // A small question dialog: ask("text", [["Label", value], ...]) -> Promise
+  const askLayer = h("div", "position:absolute;left:0;top:0;width:100%;height:100%;background:rgba(8,10,13,.72);display:none;align-items:center;justify-content:center;z-index:50;padding:16px;box-sizing:border-box;");
+  const askCard = h("div", `${cardCss}padding:18px 20px;max-width:380px;`);
+  const askText = h("div", "line-height:1.5;margin-bottom:14px;");
+  const askButtons = h("div", "display:flex;flex-direction:column;gap:6px;");
+  askCard.append(askText, askButtons);
+  askLayer.appendChild(askCard);
+
+  shell.append(menuBtn, menu, slotsPanel, report, toastBox, battleScreen, gameOver, askLayer);
   root.appendChild(shell);
 
   // ----- state -----
@@ -275,6 +298,7 @@ export function createApp({ root, doc = typeof document !== "undefined" ? docume
   let resultRecorded = false;
   let saveTimer = null;
   let saveWarned = false;
+  let cloudWarned = false;
   let frame = null;
   let lastTime = null;
   let destroyed = false;
@@ -296,6 +320,100 @@ export function createApp({ root, doc = typeof document !== "undefined" ? docume
   function toggleMenu() {
     slotsPanel.style.display = "none";
     menu.style.display = menu.style.display === "none" ? "block" : "none";
+    renderAccount();
+  }
+
+  function ask(text, choices) {
+    return new Promise((resolve) => {
+      askText.textContent = text;
+      askButtons.textContent = "";
+      for (const [label, value] of choices) {
+        askButtons.appendChild(
+          button(label, () => {
+            askLayer.style.display = "none";
+            resolve(value);
+          })
+        );
+      }
+      askLayer.style.display = "flex";
+    });
+  }
+
+  // ----- the account section -----
+  function renderAccount() {
+    if (!auth) return;
+    const d = describeAccount(auth.getState());
+    accountTitle.textContent = d.title;
+    accountDetail.textContent = d.detail;
+    accountDetail.style.display = d.detail ? "block" : "none";
+    accountButtons.textContent = "";
+    if (d.canUpgrade) accountButtons.appendChild(button("Sign in with Google", () => onSignInClick(), "background:#3b82f6;"));
+    if (d.canSignOut) accountButtons.appendChild(button("Sign out", () => onSignOutClick()));
+    if (d.canRetry) accountButtons.appendChild(button("Try again", () => auth.retry()));
+  }
+
+  // The pop-up must open straight from the click, so auth.signInWithGoogle is
+  // called right here, before anything is awaited.
+  function onSignInClick() {
+    auth
+      .signInWithGoogle({
+        confirmSwitch: (info) =>
+          ask(
+            `The Google account${info.email ? ` ${info.email}` : ""} is already used by a player. Sign in with it? Your progress on this device will be merged into it.`,
+            [
+              ["Sign in with that account", true],
+              ["Cancel", false],
+            ]
+          ),
+      })
+      .then(handleAuthResult);
+  }
+
+  async function handleAuthResult(r) {
+    if (!r.ok) {
+      if (!r.cancelled) toast(`${r.message}${r.hint ? ` ${r.hint}` : ""}`, 9000);
+      return;
+    }
+    await refreshProfile();
+    if (r.kind === "linked") toast("Signed in. Your progress is now saved to your Google account.");
+    else if (r.kind === "switched") toast("Signed in. Your progress on this device was merged into your account.");
+    else if (r.kind === "signed_in") toast("Signed in.");
+    if (r.sync && !r.sync.ok) toast(`Signed in, but your progress could not sync yet: ${r.sync.reason || r.sync.message}`, 8000);
+  }
+
+  async function onSignOutClick() {
+    const choice = await ask("Sign out? You will go back to playing as a guest.", [
+      ["Sign out", "keep"],
+      ["Sign out and remove this device's saved data", "forget"],
+      ["Cancel", null],
+    ]);
+    if (!choice) return;
+    const r = await auth.signOut({ forgetLocal: choice === "forget" });
+    if (!r.ok) {
+      toast(`${r.message}${r.hint ? ` ${r.hint}` : ""}`, 8000);
+      return;
+    }
+    await refreshProfile();
+    toast(choice === "forget" ? "Signed out. This device's saved data was removed." : "Signed out.");
+  }
+
+  // Reads the profile again (after a sync or a sign-in changed it). New games
+  // use its unlocks.
+  async function refreshProfile() {
+    if (!saves) return profile;
+    profile = await saves.loadProfile();
+    return profile;
+  }
+
+  // A problem with the cloud copy of a save. Being offline or signed out is
+  // normal and stays silent; anything else (for example missing security
+  // rules) is shown once.
+  function reportCloudError(e) {
+    const x = explainFirebaseError(e);
+    const quiet = ["unauthenticated", "unavailable", "sdk_unavailable", "unconfigured", "auth/network-request-failed"];
+    if (quiet.includes(x.code) || cloudWarned) return;
+    cloudWarned = true;
+    toast(`Cloud save problem: ${x.message}${x.hint ? ` ${x.hint}` : ""}`, 10000);
   }
 
   function copySeed() {
@@ -724,12 +842,24 @@ export function createApp({ root, doc = typeof document !== "undefined" ? docume
     newGame(seed || (win && win.location ? seedFromAddress(win.location.hash + win.location.search) : null) || undefined);
   }
   if (startupMessage) toast(startupMessage, 7000);
+  if (auth) {
+    auth.subscribe(() => renderAccount());
+    renderAccount();
+    // Connect in the background; the game is already playable.
+    auth.start().then(async () => {
+      await refreshProfile();
+      renderAccount();
+    });
+  }
   if (enableLoop && win && win.requestAnimationFrame) frame = win.requestAnimationFrame(loop);
 
   return {
     getGame: () => game,
     getSeed: () => currentSeed,
     getProfile: () => profile,
+    getAuth: () => auth,
+    refreshProfile,
+    reportCloudError,
     // Saves right now (the autosave normally waits a moment). Returns a promise.
     flushSave,
     newGame,
@@ -760,6 +890,7 @@ export function createApp({ root, doc = typeof document !== "undefined" ? docume
       }
       if (doc.removeEventListener) doc.removeEventListener("visibilitychange", onVisibility);
       if (saveTimer && win) win.clearTimeout(saveTimer);
+      if (auth) auth.destroy();
       if (frame !== null && win && win.cancelAnimationFrame) win.cancelAnimationFrame(frame);
       if (overworld) overworld.destroy();
       if (viewer) viewer.destroy();
@@ -830,19 +961,31 @@ export async function startApp() {
   const root = document.getElementById("app");
   if (!root) return null;
   try {
-    // Saved progress lives in the browser. If it is blocked, the game still
-    // runs but warns that nothing will be kept.
-    const saves = createSaveManager({ backend: createBestBackend(window) });
-    const profile = await saves.loadProfile();
+    // Saved progress lives in the browser first. If firebaseConfig.js is
+    // filled in, saves and the profile are also mirrored to the cloud.
+    const localBackend = createBestBackend(window);
+    const localSaves = createSaveManager({ backend: localBackend });
+    const fb = getFirebase();
+    let appRef = null;
+    let saves = localSaves;
+    if (fb.isConfigured) {
+      saves = createCloudSaveManager({ fb, localBackend, onCloudError: (e) => appRef && appRef.reportCloudError(e) }).saves;
+    }
+    const auth = createAuth({ fb, localSaves });
+
+    // The game itself resumes from this device's copy right away; the cloud
+    // connects afterwards, in the background.
+    const profile = await localSaves.loadProfile();
     const wantsSeed = seedFromAddress(window.location.hash + window.location.search);
     let initialGame = null;
     let startupMessage = null;
     if (!wantsSeed) {
-      const last = await saves.loadGame(SAVE.AUTOSAVE_SLOT);
+      const last = await localSaves.loadGame(SAVE.AUTOSAVE_SLOT);
       if (last.ok && !last.game.over) initialGame = last.game;
       else if (!last.ok && last.code !== "not_found") startupMessage = `Your last game could not be loaded (${last.reason}). Starting a new one.`;
     }
-    return createApp({ root, saves, profile, initialGame, startupMessage });
+    appRef = createApp({ root, saves, profile, initialGame, startupMessage, auth });
+    return appRef;
   } catch (err) {
     console.error(err);
     root.textContent = "";
