@@ -270,6 +270,13 @@ function advance(state, at) {
       s = onTurnCompleted(s, at);
       continue;
     }
+    // The turn may have been completed inside the event that was just applied
+    // (the last battle action finishes it). Then the plan is still last turn's:
+    // close it out before anything else, or its orders would be played again.
+    if (s.plan.turn !== g.turn) {
+      s = onTurnCompleted(s, at);
+      continue;
+    }
     const req = requiredOwners(s);
     if (req.length === 0 || !req.every((o) => s.plan.reveals[o])) break;
     const orders = {};
@@ -657,7 +664,8 @@ export function createMatchClient({ fb, uid, name = "Player", unlocks = [], pend
       game: g,
       players: state.config.players,
       required: req,
-      waitingFor: g.resolution ? [] : req.filter((o) => !state.plan.reveals[o]),
+      // Who the turn is waiting for: first whoever has not committed, then whoever has not revealed.
+      waitingFor: g.resolution ? [] : req.filter((o) => !state.plan.commits[o]).length > 0 ? req.filter((o) => !state.plan.commits[o]) : req.filter((o) => !state.plan.reveals[o]),
       takenOver: state.takenOver,
       resigned: state.resigned,
       planningEndsAt: planningDeadline(state),
@@ -1070,7 +1078,8 @@ export async function matchSyncSelfTest() {
   let seq = 0;
   const ev = (kind, owner, by, at, data) => ({ seq: seq++, kind, owner, by, at, data: JSON.stringify(data) });
   const commitOf = (orders, salt) => sha256(canonicalJson(orders) + salt);
-  const go = (state, kind, owner, by, at, data) => applyEvent(state, ev(kind, owner, by, at, data));
+  // The next event for a state (so that branching from one state in several tests stays in order).
+  const go = (state, kind, owner, by, at, data) => applyEvent(state, { seq: state.nextSeq, kind, owner, by, at, data: JSON.stringify(data) });
   const lastReason = (s) => s.rejected[s.rejected.length - 1] && s.rejected[s.rejected.length - 1].reason;
   const submit = (state, owner, uid, orders, at, salt = "salt") => {
     let s = go(state, "commit", owner, uid, at, { turn: state.game.turn, hash: commitOf(orders, salt) });
@@ -1226,7 +1235,7 @@ export async function matchSyncSelfTest() {
   const A = await mk("uA", "Ana");
   const B = await mk("uB", "Bo");
   const C = await mk("uC", "Cy");
-  const created = await A.client.create({ settings: { seed: "lobby-seed", maxPlayers: 2 } });
+  const created = await A.client.create({ seed: "lobby-seed", maxPlayers: 2 });
   eq([created.ok, created.code.length, created.ownerId], [true, 6, "p1"], "a lobby is created with a short code");
   const code = created.code;
   eq(A.client.getView().phase, "lobby", "the host sees the lobby");
@@ -1308,7 +1317,7 @@ export async function matchSyncSelfTest() {
   };
   const P1 = await mk2("u1x", "Ana");
   const P2 = await mk2("u2x", "Bo");
-  const c2 = (await P1.client.create({ settings: { seed: "hidden", maxPlayers: 2 } })).code;
+  const c2 = (await P1.client.create({ seed: "hidden", maxPlayers: 2 })).code;
   await P2.client.join(c2);
   await P1.client.start();
   await sleep(20);
@@ -1343,7 +1352,6 @@ export async function matchSyncSelfTest() {
   await P2.client.submitOrders([]);
   await sleep(30);
   lost.client.close();
-  await P2.client.open(c2).catch(() => {});
   const waiting = P2.client.getView();
   eq(waiting.waitingFor, ["p1"], "the screen says who the turn is waiting for");
   cloud2.advance(TURN_TIMER_MS + 1000);
@@ -1376,7 +1384,7 @@ export async function matchSyncSelfTest() {
   const fb3b = createFirebase({ config: real, importer: fake3b.importer });
   await ensureUser(fb3b);
   const Q2 = createMatchClient({ fb: fb3b, uid: "u3b", name: "B", now: () => cloud3.now() });
-  const c3 = (await Q1.create({ settings: { seed: "desync", maxPlayers: 2 } })).code;
+  const c3 = (await Q1.create({ seed: "desync", maxPlayers: 2 })).code;
   await Q2.join(c3);
   await Q1.start();
   await sleep(20);
@@ -1389,7 +1397,7 @@ export async function matchSyncSelfTest() {
 
   // --- AI players fill the empty places ---
   const E1 = await mk2("uE1", "Solo");
-  const c4 = (await E1.client.create({ settings: { seed: "aifill", maxPlayers: 3, aiFill: true } })).code;
+  const c4 = (await E1.client.create({ seed: "aifill", maxPlayers: 3, aiFill: true })).code;
   eq((await E1.client.start()).ok, true, "one human can start a match against AI players");
   await sleep(30);
   const ev4 = E1.client.getView();
@@ -1403,7 +1411,7 @@ export async function matchSyncSelfTest() {
   // --- Leaving a lobby ---
   const L1 = await mk2("uL1", "Host");
   const L2 = await mk2("uL2", "Guest");
-  const c5 = (await L1.client.create({ settings: { maxPlayers: 2 } })).code;
+  const c5 = (await L1.client.create({ maxPlayers: 2 })).code;
   await L2.client.join(c5);
   await sleep(10);
   eq((await L2.client.leave()).ok, true, "a guest can leave a lobby");
