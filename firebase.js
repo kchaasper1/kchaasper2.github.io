@@ -514,11 +514,78 @@ import { createMemoryBackend, createProfile, unlock, completeMission, validateGa
 import { generateWorldBattle } from "./mapGenerator.js";
 import { createGame } from "./turnResolver.js";
 
+// A shared in-memory "Firestore" for tests. Several fake SDKs (one per
+// simulated player, see makeFakeSdk) can share one cloud. It behaves like the
+// real thing where this project depends on it:
+//   - serverTimestamp() becomes the cloud's clock (cloud.setTime / advance);
+//   - transactions are optimistic: if something they read changed before they
+//     commit, they run again (cloud.stats.retries counts that);
+//   - live listeners (onSnapshot) hear about every committed write;
+//   - documents under .../events/ can only be created, never changed
+//     (the security rules do this for real).
+// cloud.latency (ms) makes transactions slow enough to overlap in tests.
+export function makeFakeCloud() {
+  const store = new Map();
+  const versions = new Map();
+  const listeners = new Set();
+  let clock = 1_000_000;
+  const err = (code) => Object.assign(new Error(`fake ${code}`), { code });
+  const resolveSentinels = (v) => {
+    if (v && typeof v === "object") {
+      if (v.__serverTimestamp) return clock;
+      if (Array.isArray(v)) return v.map(resolveSentinels);
+      const out = {};
+      for (const [k, x] of Object.entries(v)) if (x !== undefined) out[k] = resolveSentinels(x);
+      return out;
+    }
+    return v;
+  };
+  const parentOf = (path) => path.slice(0, path.lastIndexOf("/"));
+  const cloud = {
+    store,
+    versions,
+    latency: 0,
+    stats: { retries: 0, commits: 0 },
+    now: () => clock,
+    setTime(ms) {
+      clock = ms;
+    },
+    advance(ms) {
+      clock += ms;
+      return clock;
+    },
+    // Writes one document (no notification: the caller notifies).
+    put(path, data) {
+      if (path.includes("/events/") && store.has(path)) throw err("permission-denied");
+      store.set(path, resolveSentinels(data));
+      versions.set(path, (versions.get(path) || 0) + 1);
+    },
+    merge(path, data) {
+      const cur = store.get(path);
+      if (cur === undefined) throw err("not-found");
+      store.set(path, { ...cur, ...resolveSentinels(data) });
+      versions.set(path, (versions.get(path) || 0) + 1);
+    },
+    drop(path) {
+      store.delete(path);
+      versions.set(path, (versions.get(path) || 0) + 1);
+    },
+    notify(paths) {
+      for (const l of [...listeners]) if (paths.some((p) => l.matches(p))) Promise.resolve().then(l.run);
+    },
+    listeners,
+    parentOf,
+    err,
+  };
+  return cloud;
+}
+
 // A small in-memory stand-in for the three SDK files, with the same shapes
 // the real SDK returns for the functions this project uses. Options:
 //   importFails      loading the SDK fails (offline)
 //   anonDisabled     anonymous sign-in is turned off in the console
 //   failReads / failWrites   a Firestore error code to throw
+//   uid              the id of the first anonymous user (default "uid_abcdef123")
 //   google           { uid, email, displayName } of the Google account the
 //                    player picks in the pop-up
 //   googleLinkedTo   uid of an EXISTING player that already owns that Google
@@ -526,8 +593,11 @@ import { createGame } from "./turnResolver.js";
 //   popupError       an auth error code the pop-up fails with
 //   noCredential     the conflict error carries no credential
 //   credentialError  signInWithCredential fails with this code
-export function makeFakeSdk(opts = {}) {
-  const store = new Map();
+// shared: a makeFakeCloud() to use instead of a private one, so that several
+// simulated players talk to the same database.
+export function makeFakeSdk(opts = {}, shared = null) {
+  const cloud = shared || makeFakeCloud();
+  const store = cloud.store;
   const listeners = [];
   const auth = { currentUser: null };
   const calls = { imports: [], signIns: 0, popups: 0, credentialSignIns: 0, signOuts: 0 };
@@ -541,7 +611,7 @@ export function makeFakeSdk(opts = {}) {
   const google = () => opts.google || { uid: "uid_google_1", email: "ana@example.com", displayName: "Ana" };
   const makeAnon = () => {
     anonCount++;
-    return { uid: anonCount === 1 ? "uid_abcdef123" : `uid_anon_${anonCount}`, isAnonymous: true, providerData: [], displayName: null, email: null, photoURL: null };
+    return { uid: anonCount === 1 ? opts.uid || "uid_abcdef123" : `uid_anon_${anonCount}`, isAnonymous: true, providerData: [], displayName: null, email: null, photoURL: null };
   };
   const googleUser = (uid) => ({
     uid,
@@ -621,35 +691,117 @@ export function makeFakeSdk(opts = {}) {
       setUser(null);
     },
   };
+
+  const copy = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
+  const docSnap = (path) => {
+    const v = store.get(path);
+    return { exists: () => v !== undefined, data: () => copy(v), id: path.split("/").pop() };
+  };
+  const runQuery = (q) => {
+    const col = q.col || q;
+    const constraints = q.constraints || [];
+    let docs = [...store.entries()]
+      .filter(([p]) => p.startsWith(`${col.path}/`) && !p.slice(col.path.length + 1).includes("/"))
+      .map(([p, v]) => ({ id: p.split("/").pop(), path: p, data: () => copy(v) }))
+      .filter((d) => constraints.every((c) => (c.op === ">=" ? d.data()[c.field] >= c.value : c.op === "<=" ? d.data()[c.field] <= c.value : c.op === "==" ? d.data()[c.field] === c.value : true)));
+    const order = constraints.find((c) => c.orderBy);
+    if (order) {
+      docs = docs.sort((a, b) => (a.data()[order.orderBy] < b.data()[order.orderBy] ? -1 : a.data()[order.orderBy] > b.data()[order.orderBy] ? 1 : 0));
+      if (order.dir === "desc") docs.reverse();
+    }
+    return { docs };
+  };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
   const fsMod = {
     getFirestore: () => ({ fake: true }),
-    doc: (db, ...seg) => ({ path: seg.join("/") }),
-    collection: (db, ...seg) => ({ path: seg.join("/") }),
+    doc: (db, ...seg) => ({ path: seg.join("/"), isDoc: true }),
+    collection: (db, ...seg) => ({ path: seg.join("/"), isCollection: true }),
     where: (field, op, value) => ({ field, op, value }),
+    orderBy: (field, dir = "asc") => ({ orderBy: field, dir }),
     query: (col, ...constraints) => ({ col, constraints }),
     serverTimestamp: () => ({ __serverTimestamp: true }),
     getDoc: async (ref) => {
       if (opts.failReads) throw err(opts.failReads);
-      const v = store.get(ref.path);
-      return { exists: () => v !== undefined, data: () => v };
+      return docSnap(ref.path);
     },
     setDoc: async (ref, data) => {
       if (opts.failWrites) throw err(opts.failWrites);
-      store.set(ref.path, JSON.parse(JSON.stringify(data)));
+      cloud.put(ref.path, data);
+      cloud.notify([ref.path]);
+    },
+    updateDoc: async (ref, data) => {
+      if (opts.failWrites) throw err(opts.failWrites);
+      cloud.merge(ref.path, data);
+      cloud.notify([ref.path]);
     },
     deleteDoc: async (ref) => {
       if (opts.failWrites) throw err(opts.failWrites);
-      store.delete(ref.path);
+      cloud.drop(ref.path);
+      cloud.notify([ref.path]);
     },
     getDocs: async (q) => {
       if (opts.failReads) throw err(opts.failReads);
-      const col = q.col || q;
-      const constraints = q.constraints || [];
-      const docs = [...store.entries()]
-        .filter(([p]) => p.startsWith(`${col.path}/`) && !p.slice(col.path.length + 1).includes("/"))
-        .map(([p, v]) => ({ id: p.split("/").pop(), data: () => v }))
-        .filter((d) => constraints.every((c) => (c.op === ">=" ? d.data()[c.field] >= c.value : c.op === "<=" ? d.data()[c.field] <= c.value : true)));
-      return { docs };
+      return runQuery(q);
+    },
+    // Live listener on a document or a query. The callback gets the current
+    // state first and again after every committed change.
+    onSnapshot: (target, cb, errCb) => {
+      const isDoc = !!target.isDoc;
+      const col = target.col || target;
+      const listener = {
+        matches: (path) => (isDoc ? path === target.path : cloud.parentOf(path) === col.path),
+        run: () => {
+          if (opts.failReads) {
+            if (errCb) errCb(err(opts.failReads));
+            return;
+          }
+          cb(isDoc ? docSnap(target.path) : runQuery(target));
+        },
+      };
+      cloud.listeners.add(listener);
+      Promise.resolve().then(listener.run);
+      return () => cloud.listeners.delete(listener);
+    },
+    // Optimistic transaction: if anything it read changed before it commits,
+    // the function runs again.
+    runTransaction: async (db, fn) => {
+      for (let attempt = 0; attempt < 8; attempt++) {
+        const reads = new Map();
+        const writes = [];
+        const tx = {
+          get: async (ref) => {
+            if (opts.failReads) throw err(opts.failReads);
+            reads.set(ref.path, cloud.versions.get(ref.path) || 0);
+            const snap = docSnap(ref.path);
+            if (cloud.latency > 0) await sleep(cloud.latency);
+            return snap;
+          },
+          set: (ref, data) => {
+            writes.push({ op: "set", path: ref.path, data });
+            return tx;
+          },
+          update: (ref, data) => {
+            writes.push({ op: "update", path: ref.path, data });
+            return tx;
+          },
+        };
+        const result = await fn(tx);
+        // Commit: everything below is synchronous, so nothing can slip in between.
+        if ([...reads].some(([p, ver]) => (cloud.versions.get(p) || 0) !== ver)) {
+          cloud.stats.retries++;
+          continue;
+        }
+        if (opts.failWrites && writes.length > 0) throw err(opts.failWrites);
+        for (const w of writes) {
+          if (w.op === "set") cloud.put(w.path, w.data);
+          else cloud.merge(w.path, w.data);
+        }
+        cloud.stats.commits++;
+        cloud.notify(writes.map((w) => w.path));
+        return result;
+      }
+      throw err("aborted");
     },
   };
   const importer = async (url) => {
@@ -657,7 +809,7 @@ export function makeFakeSdk(opts = {}) {
     if (opts.importFails) throw new Error("Failed to fetch");
     return url.endsWith("firebase-app.js") ? appMod : url.endsWith("firebase-auth.js") ? authMod : fsMod;
   };
-  return { importer, store, auth, calls, setUser };
+  return { importer, store, auth, calls, setUser, cloud };
 }
 
 export async function firebaseSelfTest() {
@@ -879,6 +1031,7 @@ export default {
   FIRESTORE_RULES,
   runFirebaseCheck,
   describeCheck,
+  makeFakeCloud,
   makeFakeSdk,
   firebaseSelfTest,
 };
