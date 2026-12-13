@@ -635,6 +635,21 @@ function progress(g) {
 // Public: starting a turn
 // ---------------------------------------------------------------
 
+// A player gives up: their armies disappear and their villages become
+// neutral, then victory is checked. Only between turns.
+// Returns { ok, game } or { ok: false, code, reason }.
+export function resignOwner(game, ownerId) {
+  if (game.over) return fail("game_over", "The game is over.");
+  if (game.resolution) return fail("turn_in_progress", "The turn is still being resolved.");
+  if (!game.players.some((p) => p.ownerId === ownerId)) return fail("unknown_player", "That player is not in the game.");
+  const g = clone(game);
+  for (const a of g.armies.filter((x) => x.ownerId === ownerId)) removeArmyEverywhere(g, a.id);
+  g.villages = g.villages.map((v) => (v.ownerId === ownerId ? { ...v, ownerId: null, stored: 0 } : v));
+  log(g, { type: "resigned", ownerId });
+  evaluateVictory(g);
+  return { ok: true, game: g };
+}
+
 // Applies all orders and starts the turn.
 //   orders   { [ownerId]: [order, ...] }
 // Returns { ok, game, status, battles, rejected } where status is "battles"
@@ -929,6 +944,13 @@ export function turnResolverSelfTest() {
   eq(md.monsters.some((m) => m.id === "mx"), false, "the defeated monster is gone");
   eq(md.world.things.some((t) => t.id === "mx"), false, "and gone from the world");
 
+  // --- Resigning ---
+  const resigned = resignOwner(g0, "p2");
+  eq([resigned.ok, resigned.game.armies.some((a) => a.ownerId === "p2"), resigned.game.villages.some((v) => v.ownerId === "p2")], [true, false, false], "a player who resigns loses their armies and villages");
+  eq([resigned.game.over, resigned.game.winnerOwnerId], [true, "p1"], "and the other player wins");
+  eq(resignOwner(started.game, "p1").code, "turn_in_progress", "no resigning in the middle of a turn");
+  eq(resignOwner(g0, "nobody").code, "unknown_player", "unknown players");
+
   // --- Many turns of an AI game: nothing breaks ---
   let ai = createGame({ map: generateWorldBattle({ seed: "long", mode: "ai", players: [{ ownerId: "p1" }] }) });
   for (let t = 0; t < 25 && !ai.over; t++) {
@@ -953,5 +975,6 @@ export default {
   submitBattleAction,
   runAiBattles,
   replayBattle,
+  resignOwner,
   turnResolverSelfTest,
 };
