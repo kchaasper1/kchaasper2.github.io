@@ -184,7 +184,11 @@ export function toMillis(t) {
 //   version, config, game, nextSeq,
 //   takenOver, takeoverCount, resigned, resignQueue,
 //   plan: { turn, commits, reveals, startedAt },
-//   battleAt,            time of the last event of each pending battle
+//   battleAt, battleN,   time of the last progress of each pending battle, and
+//                        how many actions it had then (any progress, human or AI,
+//                        restarts the battle's idle timer)
+//   releaseQueue,        players who came back too late for this turn: they
+//                        return at the start of the next one
 //   fingerprints, checks, desync,
 //   rejected,            the last events that were ignored, and why
 //   lastAt, turnsCompleted
@@ -221,8 +225,15 @@ function pendingBattles(s) {
 
 function trackBattles(s, at) {
   const battleAt = { ...s.battleAt };
-  for (const b of pendingBattles(s)) if (!(b.id in battleAt)) battleAt[b.id] = at;
-  return { ...s, battleAt };
+  const battleN = { ...s.battleN };
+  for (const b of pendingBattles(s)) {
+    const n = b.actions.length;
+    if (!(b.id in battleAt) || battleN[b.id] !== n) {
+      battleAt[b.id] = at;
+      battleN[b.id] = n;
+    }
+  }
+  return { ...s, battleAt, battleN };
 }
 
 function reject(s, event, reason) {
@@ -249,8 +260,12 @@ function onTurnCompleted(s, at) {
     game: g,
     resigned,
     resignQueue: [],
+    // Players who came back too late for the turn that just ended return now.
+    takenOver: s.takenOver.filter((o) => !s.releaseQueue.includes(o)),
+    releaseQueue: [],
     plan: { turn: g.turn, commits: {}, reveals: {}, startedAt: at },
     battleAt: {},
+    battleN: {},
     fingerprints: { ...s.fingerprints, [finished]: fingerprint },
     turnsCompleted: s.turnsCompleted + 1,
   };
@@ -316,6 +331,8 @@ export function createMatchState(config) {
     resignQueue: [],
     plan: { turn: game.turn, commits: {}, reveals: {}, startedAt: config.startedAt },
     battleAt: {},
+    battleN: {},
+    releaseQueue: [],
     fingerprints: {},
     checks: {},
     desync: null,
@@ -415,7 +432,20 @@ export function applyEvent(state, event) {
     case "release": {
       if (!author(event.owner)) return reject(s, event, "not_author");
       if (!s.takenOver.includes(event.owner) || s.resignQueue.includes(event.owner)) return reject(s, event, "not_taken_over");
-      s = { ...s, takenOver: s.takenOver.filter((o) => o !== event.owner) };
+      if (s.releaseQueue.includes(event.owner)) return reject(s, event, "already_released");
+      const free = s.takenOver.filter((o) => o !== event.owner);
+      if (g.resolution) {
+        // In a battle: control returns at once, and every battle's idle timer restarts.
+        const battleAt = { ...s.battleAt };
+        for (const b of pendingBattles(s)) battleAt[b.id] = event.at;
+        s = { ...s, takenOver: free, battleAt };
+      } else if (event.at < planningDeadline(s) && !s.plan.reveals[event.owner]) {
+        // Planning, and still within the turn's time: the player joins it.
+        s = { ...s, takenOver: free };
+      } else {
+        // Too late for this turn (the AI plans it): back at the start of the next one.
+        s = { ...s, releaseQueue: [...s.releaseQueue, event.owner] };
+      }
       return advance(s, event.at);
     }
 
@@ -1189,6 +1219,19 @@ export async function matchSyncSelfTest() {
   eq(back.takenOver, [], "the player can take control back");
   eq(lastReason(go(back, "release", "p2", "u2", deadline + 6000, {})), "not_taken_over", "only after being taken over");
   eq(lastReason(go(tk, "release", "p1", "u1", deadline, {})), "not_taken_over", "release needs a takeover");
+  // Coming back too late for the turn: the AI finishes it, the player returns for the next one
+  seq = 0;
+  let late = submit(createMatchState(config), "p1", "u1", [], 2000, "a");
+  const lateDeadline = planningDeadline(late);
+  late = go(late, "takeover", "p1", "u1", lateDeadline, { subject: "p2" });
+  eq([late.takenOver, late.game.turn], [["p2"], 1], "taken over while the other player has only committed");
+  late = go(late, "release", "p2", "u2", lateDeadline + 500, {});
+  eq([late.takenOver, late.releaseQueue], [["p2"], ["p2"]], "a release after the deadline waits for the next turn");
+  eq(lastReason(go(late, "release", "p2", "u2", lateDeadline + 600, {})), "already_released", "and cannot be repeated");
+  eq(lastReason(go(late, "takeover", "p1", "u1", lateDeadline + 700, { subject: "p2" })), "already_ai", "nobody can take over again in the meantime (no ping-pong)");
+  late = reveal(late, "p1", "u1", [], lateDeadline + 800, "a");
+  eq([late.game.turn, late.takenOver, late.releaseQueue], [2, [], []], "the AI finished the turn, then the player was released");
+  eq(late.plan.startedAt, lateDeadline + 800, "and the next turn gives everyone a full timer");
   // In a battle
   seq = 0;
   let tb = fight();
@@ -1200,6 +1243,12 @@ export async function matchSyncSelfTest() {
   const tb2 = go(tb, "takeover", other, uidFor(other), bd, { subject: tbOwner });
   eq(tb2.takenOver, [tbOwner], "after it, the AI plays that player's units");
   eq(tb2.game.battles[tbBattle.id].actions.length > 0, true, "and the battle moves on by itself");
+  const tb3 = go(tb2, "release", tbOwner, uidFor(tbOwner), bd + 100, {});
+  eq(tb3.takenOver, [], "in a battle the player takes control back at once");
+  const nextActive = pendingBattles(tb3).length > 0 ? getActiveUnit(pendingBattles(tb3)[0].state) : null;
+  if (nextActive && nextActive.ownerId === tbOwner) {
+    eq(battleDeadline(tb3, tbBattle.id) > bd + 100, true, "and the battle timer starts again, so they are not taken over right away");
+  }
   // AI players and eliminated players cannot be taken over
   const withAi = createMatchState({ ...config, players: [players2[0], { ownerId: "ai1", isAI: true, uid: null, name: "AI 1", unlocks: [] }] });
   eq(lastReason(applyEvent(withAi, { seq: 0, kind: "takeover", owner: "p1", by: "u1", at: 999999, data: JSON.stringify({ subject: "ai1" }) })), "bad_subject", "AI players are not taken over");
