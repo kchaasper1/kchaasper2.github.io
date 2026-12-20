@@ -8,8 +8,16 @@
 // mirrored to the cloud (firebase.js), and the menu gets an ACCOUNT section
 // (auth.js): the player starts as a guest and can sign in with Google to keep
 // their progress on any device. Without it, everything works offline exactly
-// as before. Multiplayer (matchSync.js) will plug into the places marked
-// ONLINE.
+// as before.
+//
+// ONLINE MATCHES (matchSync.js): with Firebase set up, the menu has "Play
+// online…": create a match (2 to 4 players, optionally AI players for the empty
+// places), share its 6-letter code, others join, the host starts it. An online
+// match uses the same map and battle screens; orders and battle actions go
+// through the match client, and everyone replays the same event list, so every
+// player sees the same game. A bar at the top shows who the turn is waiting for
+// and the countdown; if someone is away too long the AI plays for them until
+// they return. The menu can resign, leave, and rejoin by code.
 //
 // ---------------------------------------------------------------
 // WHAT HAPPENS
@@ -34,9 +42,8 @@
 // MENU (the ☰ button): account, new game, same map again, save and load, copy
 // the map code, help.
 //
-// ONLINE (later): matchSync.js will replace the local calls in submitTurn()
-// and onBattleAction() (send the orders/actions, receive the others'), and
-// menu.js will replace the small menu below.
+// In online mode submitTurn() and onBattleAction() hand orders and actions to
+// the match client instead of resolving them here.
 //
 // For tests and debugging, createApp() returns an object with the same
 // functions the buttons use (see the end of createApp).
@@ -52,7 +59,8 @@ import { getUnitType } from "./unitTypes.js";
 import { createOverworldUI } from "./overworldUI.js";
 import { createBattleUI } from "./battleUI.js";
 import { createBattleViewer, createBattleFeed, battleWorldPosition } from "./battleViewer.js";
-import { createSaveManager, createBestBackend, recordGameResult, describeSave } from "./saveData.js";
+import { createSaveManager, createBestBackend, recordGameResult, describeSave, setSetting } from "./saveData.js";
+import { createMatchClient } from "./matchSync.js";
 import { getFirebase, createCloudSaveManager, explainFirebaseError } from "./firebase.js";
 import { createAuth, describeAccount } from "./auth.js";
 
@@ -74,6 +82,7 @@ const HELP_LINES = [
   "End turn sends your orders. Fights you are in open full screen.",
   "Click the crossed swords on the map to watch other battles.",
   "Drag to pan, wheel or pinch to zoom, Esc to deselect.",
+  "Play online: create a match, share its code, the host starts it.",
 ];
 
 // ---------------------------------------------------------------
@@ -174,7 +183,8 @@ export function pendingBattlesOf(game, ownerId) {
 // profile      the player's profile (its unlocks decide what can be hired)
 // initialGame  a game to resume instead of starting a new one
 // auth         an auth.js controller (guest / Google account), or null
-export function createApp({ root, doc = typeof document !== "undefined" ? document : null, win = typeof window !== "undefined" ? window : null, seed, enableLoop = true, saves = null, profile: initialProfile = null, initialGame = null, startupMessage = null, auth = null }) {
+// matchApi     { createClient({ name, unlocks }) } for online matches, or null
+export function createApp({ root, doc = typeof document !== "undefined" ? document : null, win = typeof window !== "undefined" ? window : null, seed, enableLoop = true, saves = null, profile: initialProfile = null, initialGame = null, startupMessage = null, auth = null, matchApi = null }) {
   if (!doc) throw new Error("main: needs a document");
 
   // ----- small DOM helpers -----
@@ -240,6 +250,10 @@ export function createApp({ root, doc = typeof document !== "undefined" ? docume
     menuSeed
   );
 
+  const lobbyPanel = h("div", `${cardCss}position:absolute;left:8px;top:48px;z-index:24;padding:12px;display:none;width:min(380px,92%);box-sizing:border-box;max-height:calc(100% - 64px);overflow-y:auto;`);
+  const onlineBar = h("div", `${cardCss}position:absolute;left:50%;top:8px;transform:translateX(-50%);z-index:18;padding:6px 12px;display:none;font-size:12px;max-width:70%;text-align:center;`);
+  const onlineBox = h("div", "margin-bottom:10px;padding-bottom:10px;border-bottom:1px solid #2e3946;display:none;");
+  const inputCss = "width:100%;box-sizing:border-box;min-height:32px;padding:0 8px;border:1px solid #3a4756;border-radius:6px;background:#0f1418;color:#e8edf3;font:13px " + FONT + ";";
   const slotsPanel = h("div", `${cardCss}position:absolute;left:8px;top:48px;z-index:22;padding:12px;display:none;width:min(360px,92%);box-sizing:border-box;`);
 
   const report = h("div", `${cardCss}position:absolute;left:8px;top:48px;z-index:19;padding:10px 12px;max-width:min(320px,70%);display:none;`);
@@ -277,7 +291,9 @@ export function createApp({ root, doc = typeof document !== "undefined" ? docume
   askCard.append(askText, askButtons);
   askLayer.appendChild(askCard);
 
-  shell.append(menuBtn, menu, slotsPanel, report, toastBox, battleScreen, gameOver, askLayer);
+  if (matchApi) menu.prepend(onlineBox);
+  const localMenuButtons = [...menu.querySelectorAll("button")].filter((b) => ["New game", "Same map again", "Save game…", "Load game…"].includes(b.textContent));
+  shell.append(menuBtn, menu, slotsPanel, lobbyPanel, onlineBar, report, toastBox, battleScreen, gameOver, askLayer);
   root.appendChild(shell);
 
   // ----- state -----
@@ -295,6 +311,10 @@ export function createApp({ root, doc = typeof document !== "undefined" ? docume
   let autoPlaying = false;
   let toastTimer = null;
   let profile = initialProfile;
+  let myOwner = HUMAN; // the player on this screen (p1..p4 in an online match)
+  let names = { ...NAMES }; // owner id -> name shown in the UI
+  let online = null; // { client, started, unsub, timer } while in an online match
+  let awaitingAction = false; // a battle action was sent and has not come back yet
   let resultRecorded = false;
   let saveTimer = null;
   let saveWarned = false;
@@ -319,8 +339,10 @@ export function createApp({ root, doc = typeof document !== "undefined" ? docume
 
   function toggleMenu() {
     slotsPanel.style.display = "none";
+    lobbyPanel.style.display = "none";
     menu.style.display = menu.style.display === "none" ? "block" : "none";
     renderAccount();
+    renderMenuOnline();
   }
 
   function ask(text, choices) {
@@ -433,6 +455,9 @@ export function createApp({ root, doc = typeof document !== "undefined" ? docume
 
   // Replaces the current game (used by newGame; also handy for tests/saves).
   function loadGame(g, s = g.seed) {
+    detachOnline(false);
+    myOwner = HUMAN;
+    names = { ...NAMES };
     hideBattleScreen();
     for (const f of feeds.keys()) feeds.delete(f);
     seen.clear();
@@ -465,8 +490,8 @@ export function createApp({ root, doc = typeof document !== "undefined" ? docume
     const { w, h: hgt } = size();
     viewer = createBattleViewer({
       container: viewerLayer,
-      viewerOwnerId: HUMAN,
-      ownerNames: NAMES,
+      viewerOwnerId: myOwner,
+      ownerNames: names,
       document: doc,
       width: w,
       height: hgt,
@@ -479,8 +504,8 @@ export function createApp({ root, doc = typeof document !== "undefined" ? docume
     overworld = createOverworldUI({
       canvas: mapCanvas,
       game,
-      localOwnerId: HUMAN,
-      ownerNames: NAMES,
+      localOwnerId: myOwner,
+      ownerNames: names,
       width: w,
       height: hgt,
       dpr: dpr(),
@@ -496,6 +521,7 @@ export function createApp({ root, doc = typeof document !== "undefined" ? docume
   // ONLINE: send the orders to matchSync instead; the other players' orders
   // (and the AI's) arrive from there.
   function submitTurn(humanOrders) {
+    if (online) return submitOnline(humanOrders);
     if (!game || game.over || game.resolution) return false;
     try {
       const orders = { [HUMAN]: humanOrders, ...planOrders(game, [ENEMY]) };
@@ -522,6 +548,7 @@ export function createApp({ root, doc = typeof document !== "undefined" ? docume
   // The player acted in a battle (a click on the battle screen).
   // ONLINE: send the action to matchSync; apply what it sends back.
   function onBattleAction(action) {
+    if (online) return sendOnlineAction(action);
     const id = viewing;
     if (!id || !game) return null;
     const res = submitBattleAction(game, id, action, HUMAN);
@@ -540,7 +567,7 @@ export function createApp({ root, doc = typeof document !== "undefined" ? docume
 
   // Lets the AI play the player's side of the pending battles.
   function autoPlayBattles() {
-    if (!game || !game.resolution) return false;
+    if (online || !game || !game.resolution) return false;
     autoPlaying = true;
     try {
       game = runAiBattles(game, [HUMAN, ...AI_OWNERS]).game;
@@ -558,17 +585,19 @@ export function createApp({ root, doc = typeof document !== "undefined" ? docume
     syncFeeds();
     if (!game.resolution && game.lastTurn && game.lastTurn.turn > reportedTurn) {
       reportedTurn = game.lastTurn.turn;
-      pendingReport = { turn: game.lastTurn.turn, lines: summarizeTurn(game, game.lastTurn) };
+      pendingReport = { turn: game.lastTurn.turn, lines: summarizeTurn(game, game.lastTurn, names, myOwner) };
     }
     // Show a new battle of the player's full screen once.
-    const next = pendingBattlesOf(game, HUMAN).find((id) => !seen.has(id));
+    const next = pendingBattlesOf(game, myOwner).find((id) => !seen.has(id));
     if (next) {
       seen.add(next);
       showBattle(next);
     }
     if (viewing) updateBattleControls();
     else showEndMessages();
-    scheduleSave();
+    if (online) {
+      if (online.started && game.over) finishOnline();
+    } else scheduleSave();
   }
 
   // ----- saving -----
@@ -589,6 +618,7 @@ export function createApp({ root, doc = typeof document !== "undefined" ? docume
   }
 
   async function flushSave() {
+    if (online) return { ok: false, code: "online_match" };
     if (saveTimer && win) {
       win.clearTimeout(saveTimer);
       saveTimer = null;
@@ -610,7 +640,7 @@ export function createApp({ root, doc = typeof document !== "undefined" ? docume
       saveTimer = null;
     }
     await saves.deleteGame(SAVE.AUTOSAVE_SLOT);
-    const outcome = game.winnerOwnerId === HUMAN ? "won" : game.winnerOwnerId === null ? "draw" : "lost";
+    const outcome = game.winnerOwnerId === myOwner ? "won" : game.winnerOwnerId === null ? "draw" : "lost";
     const res = await saves.updateProfile((p) => recordGameResult(p, outcome));
     if (res.ok) profile = res.profile;
   }
@@ -665,7 +695,7 @@ export function createApp({ root, doc = typeof document !== "undefined" ? docume
   }
 
   function showEndMessages() {
-    if (pendingBattlesOf(game, HUMAN).length > 0) return; // still fighting
+    if (pendingBattlesOf(game, myOwner).length > 0) return; // still fighting
     if (pendingReport && pendingReport.lines.length > 0) {
       reportTitle.textContent = `Turn ${pendingReport.turn} report`;
       reportBody.textContent = "";
@@ -677,7 +707,7 @@ export function createApp({ root, doc = typeof document !== "undefined" ? docume
     pendingReport = null;
     if (game.over && !overShown) {
       overShown = true;
-      gameOverText.textContent = game.winnerOwnerId === HUMAN ? "Victory!" : game.winnerOwnerId === null ? "A draw" : "Defeat";
+      gameOverText.textContent = game.winnerOwnerId === myOwner ? "Victory!" : game.winnerOwnerId === null ? "A draw" : "Defeat";
       gameOver.style.display = "flex";
     }
   }
@@ -688,13 +718,14 @@ export function createApp({ root, doc = typeof document !== "undefined" ? docume
   }
 
   function syncFeeds() {
-    const ids = new Set([...pendingBattlesOf(game, HUMAN), ...(viewing ? [viewing] : [])]);
+    const ids = new Set([...pendingBattlesOf(game, myOwner), ...(viewing ? [viewing] : [])]);
     for (const id of ids) {
       const rec = recordOf(id);
       if (!rec) continue;
       const feed = feeds.get(id);
-      if (feed) feed.sync(rec);
-      else feeds.set(id, createBattleFeed({ seed: game.seed, record: rec, stepMs: BATTLE_STEP_MS, startAtLive: false }));
+      if (feed) {
+        if (feed.sync(rec) > 0) awaitingAction = false; // our action (or someone's) came back
+      } else feeds.set(id, createBattleFeed({ seed: game.seed, record: rec, stepMs: BATTLE_STEP_MS, startAtLive: false }));
     }
     for (const id of [...feeds.keys()]) if (!recordOf(id)) feeds.delete(id);
   }
@@ -712,8 +743,8 @@ export function createApp({ root, doc = typeof document !== "undefined" ? docume
     battleUI = createBattleUI({
       canvas: battleCanvas,
       state: feed.state,
-      localOwnerId: HUMAN,
-      ownerNames: NAMES,
+      localOwnerId: myOwner,
+      ownerNames: names,
       onAction: (a) => onBattleAction(a),
       width: w,
       height: hgt - BAR_H,
@@ -739,7 +770,7 @@ export function createApp({ root, doc = typeof document !== "undefined" ? docume
   // The "Continue" button after a battle: next battle of the player, or the map.
   function continueAfterBattle() {
     banner.style.display = "none";
-    const next = pendingBattlesOf(game, HUMAN).find((id) => id !== viewing);
+    const next = pendingBattlesOf(game, myOwner).find((id) => id !== viewing);
     if (next) showBattle(next);
     else hideBattleScreen();
   }
@@ -749,8 +780,8 @@ export function createApp({ root, doc = typeof document !== "undefined" ? docume
     if (pending.length < 2) return;
     for (const id of pending) {
       const rec = recordOf(id);
-      const other = rec ? (rec.meta.attackerOwnerId === HUMAN ? rec.meta.defenderOwnerId : rec.meta.attackerOwnerId) : "?";
-      const tab = button(`vs ${NAMES[other] || other}`, () => showBattle(id), id === viewing ? "background:#3b82f6;" : "");
+      const other = rec ? (rec.meta.attackerOwnerId === myOwner ? rec.meta.defenderOwnerId : rec.meta.attackerOwnerId) : "?";
+      const tab = button(`vs ${names[other] || other}`, () => showBattle(id), id === viewing ? "background:#3b82f6;" : "");
       tabs.appendChild(tab);
     }
   }
@@ -768,17 +799,17 @@ export function createApp({ root, doc = typeof document !== "undefined" ? docume
     const st = feed.state;
     const caught = feed.index >= feed.liveIndex;
     const active = getActiveUnit(st);
-    const myTurn = caught && !st.over && !rec.done && !!active && active.ownerId === HUMAN;
+    const myTurn = caught && !st.over && !rec.done && !awaitingAction && !!active && active.ownerId === myOwner;
     battleUI.setInputEnabled(myTurn);
-    const a = NAMES[rec.meta.attackerOwnerId] || rec.meta.attackerOwnerId;
-    const d = NAMES[rec.meta.defenderOwnerId] || rec.meta.defenderOwnerId;
+    const a = names[rec.meta.attackerOwnerId] || rec.meta.attackerOwnerId;
+    const d = names[rec.meta.defenderOwnerId] || rec.meta.defenderOwnerId;
     battleTitle.textContent = `${a} vs ${d}`;
     battleStatus.textContent = st.over ? "Finished" : myTurn ? "Your move" : caught ? "Waiting…" : "Replaying…";
-    renderTabs(pendingBattlesOf(game, HUMAN));
+    renderTabs(pendingBattlesOf(game, myOwner));
     autoBtn.disabled = !!st.over;
     if (caught && st.over) {
       const w = st.winnerOwnerId;
-      bannerText.textContent = w === HUMAN ? "Victory in battle!" : w === null ? "The battle is a draw" : "You lost the battle";
+      bannerText.textContent = w === myOwner ? "Victory in battle!" : w === null ? "The battle is a draw" : "You lost the battle";
       banner.style.display = "block";
     } else banner.style.display = "none";
   }
@@ -809,6 +840,358 @@ export function createApp({ root, doc = typeof document !== "undefined" ? docume
     lastTime = now;
     tick(dt);
     if (win && win.requestAnimationFrame) frame = win.requestAnimationFrame(loop);
+  }
+
+  // ----- online matches -----
+  const lobbyForm = { maxPlayers: 2, aiFill: false, layout: "ring" };
+
+  function playerName() {
+    const saved = profile && profile.settings && profile.settings.playerName;
+    if (saved) return String(saved).slice(0, 20);
+    const u = auth && auth.getState().user;
+    return (u && u.displayName) || `Player ${u ? String(u.uid).slice(-4) : ""}`.trim();
+  }
+
+  function canPlayOnline() {
+    if (!matchApi) return { ok: false, reason: "Online play is not set up." };
+    const u = auth && auth.getState().user;
+    if (!u) return { ok: false, reason: "Not connected yet. Please wait a moment and try again." };
+    return { ok: true };
+  }
+
+  function newClient() {
+    return matchApi.createClient({ name: playerName(), unlocks: profile ? profile.unlocks : [] });
+  }
+
+  // One write to the profile: remember (or forget) the match in progress, and
+  // optionally count a finished game.
+  async function updateOnlineProfile(code, outcome) {
+    if (!saves) return;
+    const res = await saves.updateProfile((p) => setSetting(outcome ? recordGameResult(p, outcome) : p, "lastMatch", code || ""));
+    if (res.ok) profile = res.profile;
+  }
+
+  function openOnlinePanel() {
+    const can = canPlayOnline();
+    if (!can.ok) {
+      toast(can.reason);
+      return;
+    }
+    menu.style.display = "none";
+    slotsPanel.style.display = "none";
+    lobbyPanel.style.display = "block";
+    renderLobby();
+  }
+
+  function choiceButton(label, selected, onClick) {
+    return button(label, onClick, selected ? "background:#3b82f6;" : "");
+  }
+
+  function renderLobby() {
+    lobbyPanel.textContent = "";
+    const row = (css = "display:flex;gap:6px;margin-bottom:8px;flex-wrap:wrap;align-items:center;") => lobbyPanel.appendChild(h("div", css));
+    lobbyPanel.appendChild(h("div", "font-weight:700;font-size:15px;margin-bottom:8px;", {}, "Play online"));
+
+    if (!online) {
+      const nameInput = h("input", inputCss, { type: "text", maxlength: "20", placeholder: "Your name", "aria-label": "Your name" });
+      nameInput.value = playerName();
+      nameInput.addEventListener("change", () => {
+        const value = nameInput.value.trim().slice(0, 20);
+        if (saves) saves.updateProfile((p) => setSetting(p, "playerName", value)).then((r) => r.ok && (profile = r.profile));
+      });
+      lobbyPanel.append(h("div", "color:#8b98a8;font-size:12px;margin-bottom:4px;", {}, "Your name"), nameInput);
+
+      lobbyPanel.appendChild(h("div", "font-weight:600;margin:12px 0 6px;", {}, "Create a match"));
+      const sizes = row();
+      for (const n of [2, 3, 4]) sizes.appendChild(choiceButton(`${n} players`, lobbyForm.maxPlayers === n, () => ((lobbyForm.maxPlayers = n), renderLobby())));
+      const opts = row();
+      opts.appendChild(choiceButton(`AI fills empty places: ${lobbyForm.aiFill ? "on" : "off"}`, lobbyForm.aiFill, () => ((lobbyForm.aiFill = !lobbyForm.aiFill), renderLobby())));
+      opts.appendChild(choiceButton(lobbyForm.layout === "ring" ? "Fair start" : "Random start", false, () => ((lobbyForm.layout = lobbyForm.layout === "ring" ? "irregular" : "ring"), renderLobby())));
+      lobbyPanel.appendChild(button("Create match", () => createOnline(), "background:#3b82f6;width:100%;"));
+
+      lobbyPanel.appendChild(h("div", "font-weight:600;margin:14px 0 6px;", {}, "Join with a code"));
+      const joinRow = row();
+      const codeInput = h("input", inputCss + "flex:1;width:auto;text-transform:uppercase;", { type: "text", maxlength: "6", placeholder: "ABC123", "aria-label": "Match code" });
+      joinRow.append(codeInput, button("Join", () => joinOnline(codeInput.value)));
+      const last = profile && profile.settings && profile.settings.lastMatch;
+      if (last) lobbyPanel.appendChild(button(`Rejoin match ${last}`, () => rejoinOnline(last), "width:100%;margin-top:4px;"));
+      lobbyPanel.appendChild(button("Close", () => (lobbyPanel.style.display = "none"), "margin-top:10px;"));
+      return;
+    }
+
+    const v = online.client.getView();
+    if (v.phase === "starting") {
+      lobbyPanel.appendChild(h("div", "", {}, "Starting the match…"));
+      return;
+    }
+    if (!v.lobby) {
+      lobbyPanel.appendChild(h("div", "", {}, "Connecting…"));
+      return;
+    }
+    lobbyPanel.appendChild(h("div", "color:#8b98a8;font-size:12px;", {}, "Match code (share it with your friends)"));
+    const codeRow = row();
+    codeRow.appendChild(h("div", "font-size:26px;font-weight:700;letter-spacing:4px;", { "data-match-code": v.code }, v.code));
+    codeRow.appendChild(button("Copy", () => copyText(v.code)));
+    lobbyPanel.appendChild(h("div", "font-weight:600;margin:8px 0 4px;", {}, `Players (${v.lobby.players.length}/${v.lobby.settings.maxPlayers})`));
+    for (const p of v.lobby.players) {
+      lobbyPanel.appendChild(h("div", "margin-bottom:2px;", {}, `${p.name}${p.isMe ? " (you)" : ""}${p.uid === v.lobby.hostUid ? " · host" : ""}`));
+    }
+    if (v.lobby.settings.aiFill) lobbyPanel.appendChild(h("div", "color:#8b98a8;font-size:12px;", {}, "AI players will fill the empty places."));
+    const buttonsRow = row("display:flex;gap:6px;margin-top:10px;");
+    if (v.lobby.isHost) {
+      const enough = v.lobby.players.length >= 2 || v.lobby.settings.aiFill;
+      const startBtn = button(enough ? "Start match" : "Waiting for players…", () => startOnline(), "background:#3b82f6;");
+      startBtn.disabled = !enough;
+      buttonsRow.appendChild(startBtn);
+    } else {
+      buttonsRow.appendChild(h("div", "color:#8b98a8;align-self:center;", {}, "Waiting for the host to start…"));
+    }
+    buttonsRow.appendChild(button("Leave", () => leaveLobby()));
+    buttonsRow.appendChild(button("Hide", () => (lobbyPanel.style.display = "none")));
+  }
+
+  function copyText(text) {
+    const nav = win && win.navigator;
+    if (nav && nav.clipboard && nav.clipboard.writeText) nav.clipboard.writeText(text).then(() => toast(`Copied ${text}`), () => toast(text));
+    else toast(text);
+  }
+
+  function failText(res) {
+    return `${res.reason || res.message || "Something went wrong."}${res.hint ? ` ${res.hint}` : ""}`;
+  }
+
+  async function createOnline() {
+    const client = newClient();
+    const res = await client.create({ maxPlayers: lobbyForm.maxPlayers, aiFill: lobbyForm.aiFill, layout: lobbyForm.layout });
+    if (!res.ok) return toast(failText(res), 8000);
+    attachOnline(client);
+  }
+
+  async function joinOnline(rawCode) {
+    const code = String(rawCode || "").trim();
+    if (code.length < 4) return toast("Type the match code first.");
+    const client = newClient();
+    const res = await client.join(code);
+    if (!res.ok) return toast(failText(res), 8000);
+    attachOnline(client);
+  }
+
+  async function rejoinOnline(code) {
+    const client = newClient();
+    await client.open(code);
+    for (let i = 0; i < 40 && client.getView().phase === "closed"; i++) await new Promise((r) => (win ? win.setTimeout(r, 50) : setTimeout(r, 50)));
+    const v = client.getView();
+    if (v.phase === "closed" || v.phase === "cancelled" || !v.myOwnerId) {
+      client.close();
+      toast("That match was not found, or you are not in it.");
+      if (v.phase === "closed" || v.phase === "cancelled") updateOnlineProfile("", null);
+      return;
+    }
+    attachOnline(client);
+  }
+
+  async function startOnline() {
+    const res = await online.client.start();
+    if (!res.ok) toast(failText(res), 8000);
+  }
+
+  async function leaveLobby() {
+    const res = await online.client.leave();
+    if (!res.ok && res.code !== "started") toast(failText(res));
+    detachOnline(true);
+  }
+
+  function attachOnline(client) {
+    online = { client, started: false, unsub: null, timer: null };
+    online.unsub = client.subscribe(onOnlineView);
+    if (win && win.setInterval) online.timer = win.setInterval(() => tickOnline(), 1000);
+    updateOnlineProfile(client.getView().code, null);
+    lobbyPanel.style.display = "block";
+    applyMode();
+    onOnlineView(client.getView());
+  }
+
+  // Stops following the match (the match itself goes on without you).
+  function detachOnline(forget) {
+    if (!online) return;
+    if (online.timer && win) win.clearInterval(online.timer);
+    if (online.unsub) online.unsub();
+    online.client.close();
+    online = null;
+    onlineBar.style.display = "none";
+    lobbyPanel.style.display = "none";
+    awaitingAction = false;
+    if (forget) updateOnlineProfile("", null);
+    applyMode();
+  }
+
+  function namesFor(view) {
+    const out = { [MONSTER_OWNER]: "Monsters" };
+    for (const p of view.players) out[p.ownerId] = p.ownerId === view.myOwnerId ? "You" : p.name;
+    return out;
+  }
+
+  // Every change of the match (lobby or game) arrives here.
+  function onOnlineView(view) {
+    if (!online) return;
+    if (view.phase === "cancelled") {
+      toast("The host cancelled the match.");
+      detachOnline(true);
+      return;
+    }
+    if (view.phase === "lobby" || view.phase === "starting" || view.phase === "closed") {
+      if (lobbyPanel.style.display !== "none") renderLobby();
+      return;
+    }
+    if (!view.myOwnerId) {
+      toast("Watching a match is not available yet.");
+      detachOnline(false);
+      return;
+    }
+    if (!online.started) startOnlineGame(view);
+    else {
+      game = view.game;
+      afterGameUpdate();
+    }
+    updateOnlineBar(view);
+  }
+
+  function startOnlineGame(view) {
+    hideBattleScreen();
+    feeds.clear();
+    seen.clear();
+    pendingReport = null;
+    overShown = false;
+    resultRecorded = false;
+    awaitingAction = false;
+    for (const el of [report, gameOver, menu, slotsPanel, lobbyPanel]) el.style.display = "none";
+    myOwner = view.myOwnerId;
+    names = namesFor(view);
+    game = view.game;
+    currentSeed = String(game.seed);
+    menuSeed.textContent = `Match code: ${view.code}`;
+    reportedTurn = game.lastTurn ? game.lastTurn.turn : 0;
+    online.started = true;
+    buildScreens();
+    applyMode();
+    afterGameUpdate();
+  }
+
+  function submitOnline(orders) {
+    online.client.submitOrders(orders).then((res) => {
+      if (!res.ok) {
+        toast(failText(res));
+        if (overworld) overworld.resetSubmitted();
+      }
+    });
+    return true;
+  }
+
+  // One action from the battle screen, sent to the match.
+  function sendOnlineAction(action) {
+    const id = viewing;
+    if (!id) return null;
+    awaitingAction = true;
+    updateBattleControls();
+    online.client.battleAction(id, action).then((res) => {
+      if (res.ok) return;
+      awaitingAction = false;
+      toast(failText(res));
+      const feed = feeds.get(id);
+      if (battleUI && feed) battleUI.setState(feed.state);
+      updateBattleControls();
+    });
+    return { ok: true };
+  }
+
+  async function finishOnline() {
+    if (resultRecorded) return;
+    resultRecorded = true;
+    const outcome = game.winnerOwnerId === myOwner ? "won" : game.winnerOwnerId === null ? "draw" : "lost";
+    await updateOnlineProfile("", outcome);
+  }
+
+  // What the bar at the top says about the match.
+  function onlineBarText(view) {
+    if (view.phase === "over") return "The match is over.";
+    const nm = (o) => names[o] || o;
+    const parts = [];
+    if (view.desync) parts.push(`⚠ Out of sync at turn ${view.desync.turn}: leave and rejoin the match`);
+    if (view.myState === "ai") return "You were away: the AI is playing for you. Taking control back…";
+    const g = view.game;
+    if (g.resolution) parts.push("Battles in progress");
+    else {
+      const secs = Math.max(0, Math.ceil((view.planningEndsAt - view.serverNow) / 1000));
+      if (view.myState === "planning") parts.push(`Turn ${g.turn}: send your orders (${secs} s left)`);
+      else if (view.waitingFor.length > 0) parts.push(`Turn ${g.turn}: waiting for ${view.waitingFor.map(nm).join(", ")} (${secs} s)`);
+      else parts.push(`Turn ${g.turn}: playing the turn…`);
+    }
+    const away = view.takenOver.filter((o) => o !== view.myOwnerId && !view.resigned.includes(o));
+    if (away.length > 0) parts.push(`The AI is playing for ${away.map(nm).join(", ")}`);
+    return parts.join(" · ");
+  }
+
+  function updateOnlineBar(view) {
+    if (!online || !online.started) {
+      onlineBar.style.display = "none";
+      return;
+    }
+    const v = view || online.client.getView();
+    if (!v.game) return;
+    onlineBar.textContent = onlineBarText(v);
+    onlineBar.style.display = "block";
+  }
+
+  // Once a second: ask for a takeover when someone ran out of time, and
+  // refresh the countdown.
+  function tickOnline() {
+    if (!online) return;
+    if (online.started) online.client.tick();
+    updateOnlineBar();
+  }
+
+  // The online items of the menu.
+  function renderMenuOnline() {
+    if (!matchApi) return;
+    onlineBox.style.display = "block";
+    onlineBox.textContent = "";
+    const blockCss = "display:block;width:100%;margin-bottom:6px;";
+    if (!online) {
+      onlineBox.appendChild(button("Play online…", () => openOnlinePanel(), blockCss));
+      const last = profile && profile.settings && profile.settings.lastMatch;
+      if (last) onlineBox.appendChild(button(`Rejoin match ${last}`, () => rejoinOnline(last), blockCss));
+    } else if (!online.started) {
+      onlineBox.appendChild(button("Open the lobby", () => openOnlinePanel(), blockCss));
+    } else {
+      if (!game.over) {
+        onlineBox.appendChild(
+          button("Resign", async () => {
+            menu.style.display = "none";
+            const yes = await ask("Resign? You will lose the match.", [["Resign", true], ["Cancel", false]]);
+            if (!yes) return;
+            const r = await online.client.resign();
+            if (!r.ok) toast(failText(r));
+          }, blockCss)
+        );
+      }
+      onlineBox.appendChild(
+        button("Leave match", async () => {
+          menu.style.display = "none";
+          const yes = await ask("Leave this match? It goes on without you (the AI plays for you after a while). You can rejoin with its code.", [["Leave", true], ["Cancel", false]]);
+          if (!yes) return;
+          detachOnline(false);
+          newGame();
+        }, blockCss)
+      );
+    }
+  }
+
+  // The local-game items are hidden during an online match.
+  function applyMode() {
+    const playing = !!(online && online.started);
+    for (const b of localMenuButtons) b.style.display = playing ? "none" : "block";
+    autoBtn.style.display = playing ? "none" : "";
+    renderMenuOnline();
   }
 
   // ----- sizes -----
@@ -858,6 +1241,11 @@ export function createApp({ root, doc = typeof document !== "undefined" ? docume
     getSeed: () => currentSeed,
     getProfile: () => profile,
     getAuth: () => auth,
+    // Online matches (used by the menu; exposed for tests and debugging).
+    getOnlineView: () => (online ? online.client.getView() : null),
+    openOnlinePanel,
+    tickOnline,
+    detachOnline,
     refreshProfile,
     reportCloudError,
     // Saves right now (the autosave normally waits a moment). Returns a promise.
@@ -880,7 +1268,7 @@ export function createApp({ root, doc = typeof document !== "undefined" ? docume
       battleScreenVisible: battleScreen.style.display !== "none",
       reportVisible: report.style.display !== "none",
       gameOverVisible: gameOver.style.display !== "none",
-      pendingHumanBattles: pendingBattlesOf(game, HUMAN),
+      pendingHumanBattles: pendingBattlesOf(game, myOwner),
     }),
     destroy() {
       destroyed = true;
@@ -891,6 +1279,7 @@ export function createApp({ root, doc = typeof document !== "undefined" ? docume
       if (doc.removeEventListener) doc.removeEventListener("visibilitychange", onVisibility);
       if (saveTimer && win) win.clearTimeout(saveTimer);
       if (auth) auth.destroy();
+      detachOnline(false);
       if (frame !== null && win && win.cancelAnimationFrame) win.cancelAnimationFrame(frame);
       if (overworld) overworld.destroy();
       if (viewer) viewer.destroy();
@@ -972,6 +1361,17 @@ export async function startApp() {
       saves = createCloudSaveManager({ fb, localBackend, onCloudError: (e) => appRef && appRef.reportCloudError(e) }).saves;
     }
     const auth = createAuth({ fb, localSaves });
+    // Online matches need the cloud. The committed-but-not-revealed orders of
+    // a match are kept in this browser, so a reload does not lose them.
+    let matchApi = null;
+    if (fb.isConfigured) {
+      const pendingStore = {
+        get: (k) => localBackend.get(`${SAVE.APP_ID}:${k}`),
+        set: (k, v) => localBackend.set(`${SAVE.APP_ID}:${k}`, v),
+        remove: (k) => localBackend.remove(`${SAVE.APP_ID}:${k}`),
+      };
+      matchApi = { createClient: ({ name, unlocks }) => createMatchClient({ fb, uid: auth.getState().user.uid, name, unlocks, pendingStore }) };
+    }
 
     // The game itself resumes from this device's copy right away; the cloud
     // connects afterwards, in the background.
@@ -984,7 +1384,7 @@ export async function startApp() {
       if (last.ok && !last.game.over) initialGame = last.game;
       else if (!last.ok && last.code !== "not_found") startupMessage = `Your last game could not be loaded (${last.reason}). Starting a new one.`;
     }
-    appRef = createApp({ root, saves, profile, initialGame, startupMessage, auth });
+    appRef = createApp({ root, saves, profile, initialGame, startupMessage, auth, matchApi });
     return appRef;
   } catch (err) {
     console.error(err);
