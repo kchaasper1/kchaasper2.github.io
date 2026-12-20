@@ -1707,6 +1707,11 @@ export function createOverworldUI({
       names = map;
       render();
     },
+    // Unlocks the End turn button (for example when sending the orders failed).
+    resetSubmitted() {
+      ui = patch(ui, { submitted: false });
+      render();
+    },
     // Screen position (in the canvas) of an overworld point (sub-tiles).
     worldToScreen(point) {
       return worldToScreen(ui.camera, layout.map, point);
