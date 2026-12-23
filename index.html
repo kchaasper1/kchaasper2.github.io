@@ -13,9 +13,10 @@
     html, body { height: 100%; margin: 0; background: #0f1418; color: #e8edf3;
       font: 14px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
     #app { position: fixed; inset: 0; overflow: hidden; }
-    /* Shown until main.js has started (and if it fails to start). */
+    /* Shown until main.js has started. If the game does not start, the script
+       at the bottom of this page explains why, right here. */
     #boot { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
-      text-align: center; padding: 24px; box-sizing: border-box; color: #8b98a8; }
+      text-align: center; padding: 24px; box-sizing: border-box; color: #8b98a8; overflow: auto; }
     #boot strong { color: #e8edf3; }
     canvas { touch-action: none; }
   </style>
@@ -24,12 +25,179 @@
   <div id="app">
     <div id="boot">
       <p><strong>World Battle</strong><br>Loading…<br>
-      <small>If this message stays, open the page through a web server
-      (for example GitHub Pages), not by double-clicking the file:
-      browsers do not allow JavaScript modules from <code>file://</code>.</small></p>
+      <small>If this message stays for more than a few seconds, the page will
+      say what is wrong.</small></p>
     </div>
   </div>
   <noscript><p style="padding:24px">This game needs JavaScript.</p></noscript>
   <script type="module" src="./main.js"></script>
+
+  <!--
+    START-UP CHECK. This is an ordinary script (not a module) on purpose: it
+    must still work when the game's modules fail to load. It does nothing if
+    the game starts normally. If the loading message is still there after a few
+    seconds (or an error was reported), it checks every file of the game and
+    shows what it found in place of the loading message.
+
+    KEEP THE FILE LIST BELOW IN STEP WITH THE GAME: it is every .js file, in the
+    order they depend on each other (a file never needs one that comes after it).
+  -->
+  <script>
+  (function () {
+    "use strict";
+    var FILES = ["config.js", "rng.js", "unitTypes.js", "formation.js", "army.js", "progression.js", "battleRules.js", "overworld.js", "villages.js", "economy.js", "mapGenerator.js", "battleGrid.js", "battleAI.js", "monsters.js", "turnResolver.js", "overworldAI.js", "overworldUI.js", "battleUI.js", "battleViewer.js", "saveData.js", "firebaseConfig.js", "firebase.js", "matchSync.js", "auth.js", "main.js"];
+    var shown = false;
+    var lastError = "";
+
+    function boot() { return document.getElementById("boot"); }
+    function urlOf(file) { return new URL(file, document.baseURI).href; }
+
+    // Loads a file as a module. (Tests replace window.__wbImport.)
+    function load(file) {
+      if (window.__wbImport) return window.__wbImport(urlOf(file));
+      var dyn;
+      try { dyn = new Function("u", "return import(u)"); } catch (e) { return Promise.reject(new Error("This browser cannot load modules.")); }
+      return dyn(urlOf(file));
+    }
+
+    function show(title, lines) {
+      var el = boot();
+      if (!el) return;
+      el.textContent = "";
+      var box = document.createElement("div");
+      box.style.cssText = "max-width:680px;width:100%;text-align:left;";
+      var h = document.createElement("p");
+      h.style.cssText = "color:#ff7b7b;font-weight:700;font-size:16px;margin:0 0 8px;";
+      h.textContent = title;
+      var pre = document.createElement("pre");
+      pre.style.cssText = "white-space:pre-wrap;word-break:break-word;background:#181e26;border:1px solid #3a4756;border-radius:8px;padding:12px;font:12px/1.55 ui-monospace,Consolas,monospace;color:#e8edf3;margin:0;user-select:all;";
+      pre.textContent = lines.join("\n");
+      var note = document.createElement("p");
+      note.style.cssText = "color:#8b98a8;font-size:12px;margin:8px 0 0;";
+      note.textContent = "If you ask for help, copy everything in the box above.";
+      box.appendChild(h);
+      box.appendChild(pre);
+      box.appendChild(note);
+      el.appendChild(box);
+    }
+
+    // Looks at one file: is it there, what type is it, and is the copy the browser kept the same as the server's?
+    function inspect(file) {
+      var url = urlOf(file);
+      var cachedText = null;
+      return fetch(url, { cache: "force-cache" })
+        .then(function (r) { return r.text(); })
+        .then(function (t) { cachedText = t; }, function () {})
+        .then(function () { return fetch(url, { cache: "no-store" }); })
+        .then(function (r) {
+          if (!r.ok) return { file: file, status: r.status };
+          var type = r.headers.get("content-type") || "";
+          return r.text().then(function (text) {
+            return { file: file, status: 200, type: type, stale: cachedText !== null && cachedText !== text };
+          });
+        })
+        .catch(function (e) { return { file: file, status: 0, error: String((e && e.message) || e) }; });
+    }
+
+    function diagnose() {
+      if (shown || !boot()) return Promise.resolve();
+      shown = true;
+      var out = [];
+      out.push("Page: " + location.href);
+      out.push("Browser: " + navigator.userAgent);
+      if (lastError) out.push("Browser error: " + lastError);
+      out.push("");
+
+      if (location.protocol === "file:") {
+        out.push("This page was opened as a file. Browsers do not allow JavaScript modules from file://.");
+        out.push("Open it through a web server, for example GitHub Pages (https://yourname.github.io/your-repository/).");
+        show("The game cannot run from a file", out);
+        return Promise.resolve();
+      }
+
+      return Promise.all(FILES.map(inspect)).then(function (info) {
+        var missing = info.filter(function (i) { return i.status !== 200; });
+        var wrongType = info.filter(function (i) { return i.status === 200 && !/javascript|ecmascript/i.test(i.type); });
+        var stale = info.filter(function (i) { return i.stale; });
+        var problem = false;
+
+        if (missing.length) {
+          problem = true;
+          out.push("MISSING FILES (" + missing.length + " of " + FILES.length + "):");
+          missing.forEach(function (i) { out.push("  ✗ " + i.file + (i.status ? "  (HTTP " + i.status + ")" : "  (" + (i.error || "no answer") + ")")); });
+          out.push("-> Upload these files to the same folder as index.html. File names are case-sensitive.");
+          out.push("");
+        }
+        if (wrongType.length) {
+          problem = true;
+          out.push("FILES SERVED AS THE WRONG TYPE:");
+          wrongType.forEach(function (i) { out.push("  ✗ " + i.file + "  (" + (i.type || "no type") + ")"); });
+          out.push("-> Open the game from its github.io address, not from a raw.githubusercontent.com or \"blob\" link.");
+          out.push("");
+        }
+        if (stale.length) {
+          problem = true;
+          out.push("YOUR BROWSER HAS OLD COPIES OF " + stale.length + " FILE(S):");
+          stale.forEach(function (i) { out.push("  ✗ " + i.file); });
+          out.push("-> Reload ignoring the cache: Ctrl+Shift+R (Windows/Linux), Cmd+Shift+R (Mac).");
+          out.push("   On a phone: clear the site's data, or wait about 10 minutes after uploading.");
+          out.push("");
+        }
+        if (problem) {
+          show("The game could not start", out);
+          return;
+        }
+
+        // Every file is there and up to date: load them one by one to find the one that fails.
+        out.push("All " + FILES.length + " files are on the server and up to date.");
+        var chain = Promise.resolve();
+        var failed = null;
+        FILES.forEach(function (file) {
+          chain = chain.then(function () {
+            if (failed) return;
+            return load(file).then(function () {}, function (e) {
+              failed = { file: file, message: String((e && e.message) || e) };
+            });
+          });
+        });
+        return chain.then(function () {
+          if (failed) {
+            out.push("");
+            out.push("✗ " + failed.file + " could not be loaded:");
+            out.push("  " + failed.message);
+            out.push("");
+            out.push("-> That file (or one it needs) is not the same version as the others.");
+            out.push("   Upload ALL the game files again from the same download, then reload ignoring the cache.");
+          } else {
+            out.push("All files loaded, but the game did not start.");
+            out.push("Open the browser's Console (F12) and copy the red message, if there is one.");
+          }
+          show("The game could not start", out);
+        });
+      }).catch(function (e) {
+        out.push("The check itself failed: " + String((e && e.message) || e));
+        show("The game could not start", out);
+      });
+    }
+
+    // Nothing to do if the game started: its first step removes the loading message.
+    // (Do not test window.app: the <div id="app"> above already is window.app.)
+    function check() {
+      if (boot()) diagnose();
+    }
+    window.addEventListener("error", function (e) {
+      lastError = (e && e.message) || lastError;
+      setTimeout(check, 1500);
+    });
+    window.addEventListener("unhandledrejection", function (e) {
+      lastError = String((e && e.reason && e.reason.message) || (e && e.reason) || lastError);
+      setTimeout(check, 1500);
+    });
+    window.addEventListener("load", function () {
+      setTimeout(check, window.__wbDelay || 4000);
+    });
+    window.__wbDiagnose = diagnose; // for testing and for a manual run from the console
+  })();
+  </script>
 </body>
 </html>
