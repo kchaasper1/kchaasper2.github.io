@@ -1398,7 +1398,8 @@ export async function startApp() {
 }
 
 if (typeof document !== "undefined" && typeof window !== "undefined" && document.getElementById("app") && !window.__NO_AUTOSTART__) {
+  // (Not window.app: a page element with id="app" already owns that name.)
   startApp().then((app) => {
-    window.app = app;
+    window.worldBattle = app;
   });
 }
