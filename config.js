@@ -497,8 +497,8 @@ export const CONFIG = deepFreeze({
     // hireable ones).
     ENEMY_STACKS_MIN: 1,
     ENEMY_STACKS_MAX: 2,
-    ENEMY_STACK_COUNT_MIN: 3,
-    ENEMY_STACK_COUNT_MAX: 6,
+    ENEMY_STACK_COUNT_MIN: 2,
+    ENEMY_STACK_COUNT_MAX: 3,
   },
 
   // ---------------------------------------------------------------
