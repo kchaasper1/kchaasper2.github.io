@@ -733,21 +733,3 @@ export default {
   placeUnit,
   battleGridSelfTest,
 };
-  deploymentCell,
-  createBattle,
-  getActiveUnit,
-  getUpcomingOrder,
-  getReachableCells,
-  moveActive,
-  getAttackableTargets,
-  attackActive,
-  switchFormationActive,
-  endActivation,
-  isOver,
-  getWinner,
-  getOutcomes,
-  applyOutcomesToArmies,
-  placeUnit,
-  battleGridSelfTest,
-};
-
