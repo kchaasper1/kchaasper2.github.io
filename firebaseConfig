@@ -17,7 +17,7 @@
 // While the values below are still the "YOUR_..." placeholders, the game
 // simply runs without cloud features (offline mode): nothing breaks.
 
-export const firebaseConfig = {
+const placeholders = {
   apiKey: "YOUR_API_KEY",
   authDomain: "YOUR_PROJECT_ID.firebaseapp.com",
   projectId: "YOUR_PROJECT_ID",
@@ -25,5 +25,11 @@ export const firebaseConfig = {
   messagingSenderId: "YOUR_SENDER_ID",
   appId: "YOUR_APP_ID",
 };
+
+// The single-file version of the game (world-battle.html) keeps these settings
+// in a small block of the page itself (window.FIREBASE_CONFIG), so they can be
+// filled in without rebuilding anything. With the separate files, edit the
+// values above instead.
+export const firebaseConfig = (typeof globalThis !== "undefined" && globalThis.FIREBASE_CONFIG) || placeholders;
 
 export default firebaseConfig;
