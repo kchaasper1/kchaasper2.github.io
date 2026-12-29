@@ -8,55 +8,37 @@
   <title>World Battle</title>
   <link rel="icon" href="data:,">
   <style>
-    html, body { height: 100%; margin: 0; background: #0f1418; color: #e8edf3;
-      font: 14px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+    html, body { height: 100%; margin: 0; background: #0f1418; color: #e8edf3; font: 14px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
     #app { position: fixed; inset: 0; overflow: hidden; }
-    #boot { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
-      text-align: center; padding: 24px; box-sizing: border-box; color: #8b98a8; overflow: auto; }
+    #boot { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; padding: 24px; box-sizing: border-box; color: #8b98a8; overflow: auto; }
     #boot strong { color: #e8edf3; }
     canvas { touch-action: none; }
   </style>
 </head>
 <body>
-  <div id="app">
-    <div id="boot"><p><strong>World Battle</strong><br>Loading…</p></div>
-  </div>
+  <div id="app"><div id="boot"><p><strong>World Battle</strong><br>Loading…</p></div></div>
   <noscript><p style="padding:24px">This game needs JavaScript.</p></noscript>
-
-  <!-- If something goes wrong while starting, say what, instead of loading forever. -->
   <script>
   (function () {
     function say(msg) {
-      var el = document.getElementById("boot");
-      if (!el) return;
+      var el = document.getElementById("boot"); if (!el) return;
       el.textContent = "";
-      var box = document.createElement("div");
-      box.style.cssText = "max-width:640px;text-align:left;";
-      var h = document.createElement("p");
-      h.style.cssText = "color:#ff7b7b;font-weight:700;font-size:16px;margin:0 0 8px;";
-      h.textContent = "The game could not start";
-      var pre = document.createElement("pre");
-      pre.style.cssText = "white-space:pre-wrap;word-break:break-word;background:#181e26;border:1px solid #3a4756;border-radius:8px;padding:12px;font:12px/1.55 ui-monospace,Consolas,monospace;color:#e8edf3;margin:0;user-select:all;";
+      var box = document.createElement("div"); box.style.cssText = "max-width:640px;text-align:left;";
+      var h = document.createElement("p"); h.style.cssText = "color:#ff7b7b;font-weight:700;font-size:16px;margin:0 0 8px;"; h.textContent = "The game could not start";
+      var pre = document.createElement("pre"); pre.style.cssText = "white-space:pre-wrap;word-break:break-word;background:#181e26;border:1px solid #3a4756;border-radius:8px;padding:12px;font:12px/1.55 ui-monospace,Consolas,monospace;color:#e8edf3;margin:0;user-select:all;";
       pre.textContent = msg + "\n\nPage: " + location.href + "\nBrowser: " + navigator.userAgent;
       box.appendChild(h); box.appendChild(pre); el.appendChild(box);
     }
     window.addEventListener("error", function (e) { say("Error: " + (e.message || "unknown") + (e.lineno ? " (line " + e.lineno + ")" : "")); });
     window.addEventListener("unhandledrejection", function (e) { say("Error: " + String((e.reason && e.reason.message) || e.reason)); });
-    window.addEventListener("load", function () {
-      setTimeout(function () { if (document.getElementById("boot")) say("The game did not start within a few seconds, and the browser reported no error."); }, 4000);
-    });
+    window.addEventListener("load", function () { setTimeout(function () { if (document.getElementById("boot")) say("The game did not start within a few seconds, and the browser reported no error."); }, 4000); });
   })();
   </script>
-
-  <!-- FIREBASE (optional). To turn on accounts, cloud saves and online matches,
-       replace null below with your project's settings (Firebase console ->
-       Project settings -> Your apps -> the "firebaseConfig" object), like:
-       window.FIREBASE_CONFIG = { apiKey: "...", authDomain: "...", projectId: "...", storageBucket: "...", messagingSenderId: "...", appId: "..." };
-       Leave it as null to play offline. -->
+  <!-- FIREBASE (optional). Replace null with your project's settings to turn on accounts, cloud saves and online matches:
+       window.FIREBASE_CONFIG = { apiKey: "...", authDomain: "...", projectId: "...", storageBucket: "...", messagingSenderId: "...", appId: "..." }; -->
   <script>
   window.FIREBASE_CONFIG = null;
   </script>
-
   <!-- The whole game (all its modules, bundled). -->
   <script>
 (() => {
@@ -4019,10 +4001,385 @@
     return out;
   }
 
+  // sprites.js
+  var SPRITE_SIZE = 16;
+  var PALETTE = {
+    o: "#14131c",
+    // outline
+    k: "#0b0a10",
+    // eyes, soles
+    x: "#ffffff",
+    // white (arrow feathers, teeth)
+    s: "#f2c9a0",
+    // skin
+    S: "#c98e6a",
+    // skin shade
+    m: "#9eabb8",
+    // steel
+    M: "#dfe6ed",
+    // bright steel
+    n: "#5f6b78",
+    // dark steel
+    l: "#8c5a34",
+    // leather
+    L: "#58371f",
+    // dark leather
+    w: "#b07a3e",
+    // wood
+    W: "#6f4a25",
+    // dark wood
+    c: "#ebdfc2",
+    // plaster
+    C: "#b9aa88",
+    // plaster shade
+    g: "#f6c744",
+    // gold
+    G: "#b48c2a",
+    // gold shade
+    r: "#d64541",
+    // red
+    R: "#8e2a2a",
+    // dark red
+    f: "#8d949c",
+    // fur
+    F: "#555c66",
+    // dark fur
+    y: "#c3c9d0",
+    // light fur
+    z: "#ffd23f",
+    // yellow eyes
+    q: "#d9627a",
+    // tongue
+    U: "#3c7733",
+    // grass
+    Y: "#d4b45c",
+    // thatch
+    N: "#a8883e",
+    // dark thatch
+    e: "#ffd98a",
+    // lit window
+    K: "#2d3340",
+    // cloth (raider cloak)
+    J: "#454d60"
+    // cloth highlight
+  };
+  var RAIDER_PALETTE = { m: "#4a4e57", M: "#7c828d", n: "#2c2f36", l: "#3a3a40", L: "#222226", s: "#c9a483", S: "#9c7655", K: "#1a1a22", J: "#2c2c38" };
+  var DATA = {
+    swordsman: [
+      "......oooo..oMo.",
+      ".....oBBBBo.oMo.",
+      "....oAAAAAAooMno",
+      "....omMMMmmooMno",
+      "....ommmmmmooMno",
+      "....onkssknooMno",
+      "....onssssnooMno",
+      ".ooomsSSSSsmoMno",
+      "ommmmAAAAAAmAMno",
+      "omBBmAAAAAAmAggg",
+      "omgBmLLggLLoAsoo",
+      "omBBmaaaaaaooLo.",
+      "ommmmnnoonnooGo.",
+      ".oooonnoonno.o..",
+      "...oLLLooLLLo...",
+      "....ooo..ooo...."
+    ],
+    spearman: [
+      "............oMo.",
+      ".....oooooo.oMno",
+      "....oLLLLLLooMno",
+      "....ollllllommmo",
+      "....olksskloowAA",
+      "....ossssssoowAA",
+      "....osSSSSsoowWa",
+      ".oooAAAAAAAoowWo",
+      "oWwWAllLllAAAwWo",
+      "owAwAllLllAAswWo",
+      "owAwAllLllAoswWo",
+      "oWwWaaaaaaaoowWo",
+      ".ooooLLoLLo.owWo",
+      "....oLLoLLo.owWo",
+      "...okkkokkkoowWo",
+      "....ooo.ooo..oo."
+    ],
+    archer: [
+      "......oooo......",
+      "...o.oAAAAo.....",
+      "..owoABBBBAo....",
+      ".owoyAAAAAAoo...",
+      ".owoyAksskArro..",
+      "owooyAssssAxxo..",
+      "owooyaSSSSaLLo..",
+      "owoosaAAAAallo..",
+      "owooAaAAAAallo..",
+      "owoosaAAAAallo..",
+      "owooyaLggLallo..",
+      ".owoyaaaaaallo..",
+      ".owoyLLoLLooo...",
+      "..owoLLoLLo.....",
+      "...okkkokkko....",
+      "....ooo.ooo....."
+    ],
+    wolf_pack: [
+      "................",
+      ".......o.o......",
+      "o.....oFoFo.....",
+      "Fo....oFFFFo....",
+      "FooooooFFFzFo...",
+      "FFFFFFFFFFFFo...",
+      "fFFFFFFFoffffo..",
+      "ffFFFFFFoffzfoo.",
+      "ffFFFFFFFfffffko",
+      "oofffffffAAffffo",
+      ".ofyyyyyyyfoFxxo",
+      "..oFofooFofooqo.",
+      "..oFofooFofo.o..",
+      "..oFofooFofo....",
+      "..oFFffoFFffo...",
+      "...oooo.oooo...."
+    ],
+    army: [
+      "......oWBBBBBo..",
+      ".o....oWAggAaoo.",
+      "oMo...oWAgAAAoMo",
+      "owo...oWaaaaaowo",
+      "owo...oWoooooowo",
+      "owo..ooWooo..owo",
+      "owo.oMMMMMMo.owo",
+      "owooommmmmmooowo",
+      "MMMMoskssksoMMMM",
+      "skskosSSSSsoksks",
+      "ssssBBBBBBBBssss",
+      "AAAAAAAggAAAAAAA",
+      "AAAAAAAAAAAAAAAA",
+      "aaaaaaaaaaaaaaaa",
+      "ooookkkookkkoooo",
+      "....ooo..ooo...."
+    ],
+    raiders: [
+      ".oWoooo....oo...",
+      ".oWKcKKo..oncoo.",
+      ".oWKrcKoooocnono",
+      ".oWKRrnmmmnnMWno",
+      ".oWKrRnnnnnnMWno",
+      ".oWKKKsrsrsnnWno",
+      ".oWKKKssRssnoWno",
+      ".oWKoJsSSSsJoWo.",
+      ".oWoKKAKKKKKKWo.",
+      ".oWooKAKKKKKKWo.",
+      ".oWooLALLLLLsWo.",
+      ".oWooKAKKKKKoWo.",
+      ".oWo.oLLoLLooWo.",
+      ".oWo.oLLoLLooWo.",
+      ".oWookkkokkkoWo.",
+      "..o..ooo.ooo.o.."
+    ],
+    village: [
+      "....oWAAAo..........",
+      "....oWAAao..........",
+      "....oWooo...........",
+      "....oWoo............",
+      "....oYYYo...........",
+      "...oNNNNNo.....oo...",
+      "..oYYYYYYYo...oBBo..",
+      ".oNNNNNNNNNo.oAAAAo.",
+      "oYYYYYYYYYYYoAAAAAAo",
+      "NNNNNNNNNNNNaaaaaaaa",
+      "ooCWWcLLcecooCCCCCCo",
+      ".oCWWcLLcecooCCLLCeo",
+      ".oCcccLgcccooCCLLCCo",
+      "ooCCCCLLCCCooccLLcco",
+      "UUUUUUUUUUUUUUUUUUUU",
+      "oUoooooooooUoooooooU"
+    ]
+  };
+  var canvasFactory = null;
+  function newCanvas(w, h) {
+    if (canvasFactory) return canvasFactory(w, h);
+    try {
+      if (typeof document !== "undefined" && document.createElement) {
+        const c = document.createElement("canvas");
+        c.width = w;
+        c.height = h;
+        return c;
+      }
+      if (typeof OffscreenCanvas !== "undefined") return new OffscreenCanvas(w, h);
+    } catch (e) {
+    }
+    return null;
+  }
+  var cache = /* @__PURE__ */ new Map();
+  var hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+  var toHex = (a) => "#" + a.map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, "0")).join("");
+  var shade = (h, f) => toHex(hex(h).map((v) => v * f));
+  var tint = (h, f) => toHex(hex(h).map((v) => v + (255 - v) * f));
+  function withAlpha(h, a) {
+    const [r, g, b] = /^#[0-9a-fA-F]{6}$/.test(h || "") ? hex(h) : [122, 135, 148];
+    return `rgba(${r},${g},${b},${a})`;
+  }
+  function paletteFor(team, skin) {
+    const t = /^#[0-9a-fA-F]{6}$/.test(team || "") ? team : "#7a8794";
+    return { ...PALETTE, ...skin === "raider" ? RAIDER_PALETTE : {}, A: t, a: shade(t, 0.62), B: tint(t, 0.38) };
+  }
+  function hasSprite(name) {
+    return Object.prototype.hasOwnProperty.call(DATA, name);
+  }
+  function spriteSize(name) {
+    const rows = DATA[name];
+    return rows ? { w: rows[0].length, h: rows.length } : null;
+  }
+  function spriteCanvas(name, team = null, skin = "normal") {
+    const rows = DATA[name];
+    if (!rows) return null;
+    const key = `${name}|${team}|${skin}`;
+    if (cache.has(key)) return cache.get(key);
+    const w = rows[0].length;
+    const h = rows.length;
+    const cv = newCanvas(w, h);
+    const ctx = cv && cv.getContext ? cv.getContext("2d") : null;
+    if (!ctx) {
+      cache.set(key, null);
+      return null;
+    }
+    const pal = paletteFor(team, skin);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const ch = rows[y][x];
+        if (ch === ".") continue;
+        ctx.fillStyle = pal[ch] || "#ff00ff";
+        ctx.fillRect(x, y, 1, 1);
+      }
+    }
+    cache.set(key, cv);
+    return cv;
+  }
+  function drawSprite(ctx, name, team, skin, cx, cy, size, minSize = 14) {
+    if (!hasSprite(name) || !(size >= minSize)) return null;
+    const cv = spriteCanvas(name, team, skin);
+    if (!cv) return null;
+    const { w, h } = spriteSize(name);
+    const scale = Math.max(1, Math.round(size / SPRITE_SIZE));
+    const dw = w * scale;
+    const dh = h * scale;
+    const dx = Math.round(cx - dw / 2);
+    const dy = Math.round(cy - dh / 2);
+    const prev = ctx.imageSmoothingEnabled;
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(cv, dx, dy, dw, dh);
+    ctx.imageSmoothingEnabled = prev === void 0 ? true : prev;
+    return { x: dx, y: dy, w: dw, h: dh };
+  }
+  var TILE = 16;
+  var GROUND = {
+    // The world map: meadow.
+    grass: { base: "#4c8c3e", dark: "#437d37", light: "#5b9c49", patch: "#56953f", stone: "#9aa0a6", stoneDark: "#6d737a", flowers: ["#f3d84a", "#ffffff", "#e58bb5"], tuft: "#2f6a2c" },
+    // The battle grid: trodden earth with scrub.
+    field: { base: "#7e8a4e", dark: "#6e7a42", light: "#8e9b5c", patch: "#9a8a58", stone: "#b0ae9f", stoneDark: "#7f7d70", flowers: ["#c9b66a"], tuft: "#566334" }
+  };
+  function hash(a, b, c) {
+    let h = (Math.imul(a | 0, 374761393) ^ Math.imul(b | 0, 668265263) ^ Math.imul(c | 0, 1274126177)) >>> 0;
+    h = Math.imul(h ^ h >>> 13, 1274126177) >>> 0;
+    return (h ^ h >>> 16) >>> 0;
+  }
+  function groundVariant(i, j, seed = 0) {
+    const r = hash(i, j, 977 + seed) % 24;
+    return r < 18 ? r % 6 : 6 + (r - 18);
+  }
+  function groundPixels(set, variant) {
+    const g = GROUND[set];
+    if (!g) return null;
+    const px2 = Array.from({ length: TILE }, () => Array(TILE).fill(g.base));
+    for (let y = 0; y < TILE; y++) {
+      for (let x = 0; x < TILE; x++) {
+        const r = hash(x, y, variant * 31 + (set === "grass" ? 1 : 2)) % 100;
+        px2[y][x] = r < 13 ? g.dark : r < 23 ? g.light : r < 29 ? g.patch : g.base;
+      }
+    }
+    const at = (n) => 2 + hash(variant, n, 7) % (TILE - 5);
+    const put = (x, y, c) => {
+      if (x >= 2 && y >= 2 && x < TILE - 2 && y < TILE - 2) px2[y][x] = c;
+    };
+    if (variant >= 6 && variant <= 7) {
+      const x = at(1), y = at(2);
+      put(x, y, g.light);
+      put(x - 1, y + 1, g.tuft);
+      put(x, y + 1, g.tuft);
+      put(x + 1, y + 1, g.tuft);
+      const x2 = at(3), y2 = at(4);
+      put(x2, y2, g.light);
+      put(x2, y2 + 1, g.tuft);
+    } else if (variant === 8) {
+      for (let n = 0; n < 3; n++) {
+        const x = at(10 + n), y = at(20 + n);
+        put(x, y, g.flowers[hash(variant, n, 3) % g.flowers.length]);
+        put(x, y + 1, g.tuft);
+      }
+    } else if (variant === 9) {
+      const x = at(1), y = at(2);
+      put(x, y, g.stone);
+      put(x + 1, y, g.stone);
+      put(x, y + 1, g.stoneDark);
+      put(x + 1, y + 1, g.stoneDark);
+      const x2 = at(5), y2 = at(6);
+      put(x2, y2, g.stone);
+      put(x2, y2 + 1, g.stoneDark);
+    } else if (variant === 10) {
+      const x = at(1), y = at(2);
+      put(x, y, g.light);
+      put(x, y + 1, g.tuft);
+      put(x - 1, y + 2, g.tuft);
+      put(x + 1, y + 2, g.tuft);
+      put(x, y + 2, g.light);
+    } else if (variant === 11) {
+      const x = at(1), y = at(2);
+      put(x, y, g.light);
+      put(x + 1, y, g.light);
+      put(x, y + 1, g.light);
+      put(x + 1, y + 1, g.tuft);
+    }
+    return px2;
+  }
+  function groundCanvas(set, variant) {
+    const key = `ground|${set}|${variant}`;
+    if (cache.has(key)) return cache.get(key);
+    const px2 = groundPixels(set, variant);
+    const cv = px2 ? newCanvas(TILE, TILE) : null;
+    const ctx = cv && cv.getContext ? cv.getContext("2d") : null;
+    if (!ctx) {
+      cache.set(key, null);
+      return null;
+    }
+    for (let y = 0; y < TILE; y++) {
+      for (let x = 0; x < TILE; x++) {
+        ctx.fillStyle = px2[y][x];
+        ctx.fillRect(x, y, 1, 1);
+      }
+    }
+    cache.set(key, cv);
+    return cv;
+  }
+  function drawGround(ctx, set, x, y, tileW, tileH, i0, j0, cols, rows, seed = 0) {
+    if (!groundCanvas(set, 0)) return false;
+    const prev = ctx.imageSmoothingEnabled;
+    ctx.imageSmoothingEnabled = false;
+    for (let j = 0; j < rows; j++) {
+      const y0 = Math.round(y + j * tileH);
+      const y1 = Math.round(y + (j + 1) * tileH);
+      for (let i = 0; i < cols; i++) {
+        const x0 = Math.round(x + i * tileW);
+        const x1 = Math.round(x + (i + 1) * tileW);
+        const cv = groundCanvas(set, groundVariant(i0 + i, j0 + j, seed));
+        ctx.drawImage(cv, x0, y0, x1 - x0, y1 - y0);
+      }
+    }
+    ctx.imageSmoothingEnabled = prev === void 0 ? true : prev;
+    return true;
+  }
+
   // overworldUI.js
   var S7 = CONFIG.OVERWORLD.SUBTILES_PER_TILE;
   var DIRS8 = CONFIG.FACING.DIRECTIONS;
   var VECTORS = CONFIG.FACING.VECTORS;
+  var RAIDER_OWNER = CONFIG.MAP_GENERATION.ENEMY_OWNER_ID;
   var TRANSFER_RANGE = CONFIG.OVERWORLD.TRANSFER_RANGE * S7;
   var THEME = {
     bg: "#0f1418",
@@ -4862,7 +5219,32 @@
     ctx.fillStyle = THEME.field;
     ctx.fillRect(a.x, a.y, b.x - a.x, b.y - a.y);
     const tile = cam.zoom;
-    if (tile >= 12) {
+    let groundDrawn = false;
+    if (tile >= 8) {
+      const i0 = Math.max(0, Math.floor((rect.x - a.x) / tile));
+      const j0 = Math.max(0, Math.floor((rect.y - a.y) / tile));
+      const i1 = Math.min(game.world.widthTiles, Math.ceil((rect.x + rect.w - a.x) / tile));
+      const j1 = Math.min(game.world.heightTiles, Math.ceil((rect.y + rect.h - a.y) / tile));
+      if (i1 > i0 && j1 > j0) groundDrawn = drawGround(ctx, "grass", a.x + i0 * tile, a.y + j0 * tile, tile, tile, i0, j0, i1 - i0, j1 - j0);
+      if (groundDrawn && tile >= 22) {
+        ctx.strokeStyle = "rgba(10,30,10,0.09)";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        for (let i = i0; i <= i1; i++) {
+          const x = Math.round(a.x + i * tile) + 0.5;
+          ctx.moveTo(x, Math.max(a.y, rect.y));
+          ctx.lineTo(x, Math.min(b.y, rect.y + rect.h));
+        }
+        for (let j = j0; j <= j1; j++) {
+          const y = Math.round(a.y + j * tile) + 0.5;
+          ctx.moveTo(Math.max(a.x, rect.x), y);
+          ctx.lineTo(Math.min(b.x, rect.x + rect.w), y);
+        }
+        ctx.stroke();
+      }
+    }
+    if (groundDrawn) {
+    } else if (tile >= 12) {
       ctx.strokeStyle = THEME.grid;
       ctx.lineWidth = 1;
       ctx.beginPath();
@@ -4978,6 +5360,36 @@
     const h = vm.villageHalf;
     const x = v.x;
     const y = v.y;
+    const pic = drawSprite(ctx, "village", v.color, "normal", x, y, h * 2.4, 16);
+    if (pic) {
+      if (v.isSelected) {
+        ctx.strokeStyle = THEME.gold;
+        ctx.lineWidth = 3;
+        ctx.strokeRect(pic.x - 2, pic.y - 2, pic.w + 4, pic.h + 4);
+      }
+      const labelY = pic.y + pic.h + 2;
+      if (vm.camera.zoom >= 18) {
+        ctx.font = font(11, "bold");
+        ctx.textAlign = "center";
+        ctx.textBaseline = "top";
+        ctx.fillStyle = THEME.text;
+        ctx.shadowColor = "rgba(0,0,0,0.9)";
+        ctx.shadowBlur = 3;
+        ctx.fillText(v.name, x, labelY);
+        if (v.stored > 0) {
+          ctx.fillStyle = v.frozen ? THEME.bad : THEME.gold;
+          ctx.fillText(`${v.frozen ? "frozen " : "+"}${v.stored}`, x, labelY + 13);
+        }
+        ctx.shadowBlur = 0;
+      } else if (v.frozen) {
+        ctx.fillStyle = THEME.bad;
+        ctx.font = font(12, "bold");
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText("!", x, pic.y - 6);
+      }
+      return;
+    }
     ctx.fillStyle = v.color;
     ctx.fillRect(x - h * 0.8, y - h * 0.2, h * 1.6, h * 1);
     ctx.beginPath();
@@ -5031,6 +5443,51 @@
   function drawArmy(ctx, vm, a) {
     const r = vm.tokenR;
     drawArrow(ctx, a.x, a.y, a.facing, r, "#f4f7fb");
+    const isRaider = a.ownerId === RAIDER_OWNER;
+    ctx.beginPath();
+    ctx.ellipse(a.x, a.y + r * 0.75, r * 0.95, r * 0.35, 0, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(0,0,0,0.30)";
+    ctx.fill();
+    const pic = drawSprite(ctx, isRaider ? "raiders" : "army", a.color, isRaider ? "raider" : "normal", a.x, a.y - r * 0.1, r * 2.3, 16);
+    if (pic) {
+      if (a.isActor || a.isSelected) {
+        ctx.beginPath();
+        ctx.arc(a.x, a.y, Math.max(r * 1.18, pic.w * 0.52), 0, Math.PI * 2);
+        ctx.lineWidth = a.isActor ? 4 : 3;
+        ctx.strokeStyle = THEME.gold;
+        ctx.stroke();
+      }
+      const label = String(a.units);
+      ctx.font = font(Math.max(10, r * 0.62), "bold");
+      const tw = ctx.measureText(label).width;
+      const bw = Math.max(r * 0.9, tw + 8);
+      const bh = Math.max(13, r * 0.7);
+      const bx = a.x - bw / 2;
+      const by = pic.y + pic.h - bh * 0.55;
+      roundRect(ctx, bx, by, bw, bh, bh / 2);
+      ctx.fillStyle = "#0b0e12";
+      ctx.fill();
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = a.color;
+      ctx.stroke();
+      ctx.fillStyle = THEME.text;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(label, a.x, by + bh / 2 + 0.5);
+      if (a.wounded) {
+        ctx.beginPath();
+        ctx.arc(a.x + r * 0.95, a.y - r * 0.95, Math.max(3, r * 0.25), 0, Math.PI * 2);
+        ctx.fillStyle = THEME.bad;
+        ctx.fill();
+      }
+      if (a.hasOrder) {
+        ctx.beginPath();
+        ctx.arc(a.x - r * 0.95, a.y - r * 0.95, Math.max(3, r * 0.22), 0, Math.PI * 2);
+        ctx.fillStyle = THEME.gold;
+        ctx.fill();
+      }
+      return;
+    }
     ctx.beginPath();
     ctx.arc(a.x, a.y, r, 0, Math.PI * 2);
     ctx.fillStyle = a.color;
@@ -5454,6 +5911,7 @@
   // battleUI.js
   var DIRS9 = CONFIG.FACING.DIRECTIONS;
   var VECTORS2 = CONFIG.FACING.VECTORS;
+  var RAIDER_OWNER2 = CONFIG.MAP_GENERATION.ENEMY_OWNER_ID;
   var THEME2 = {
     bg: "#12161c",
     panel: "#181e26",
@@ -5616,6 +6074,7 @@
     const units = listLivingUnits(state).map((u) => ({
       id: u.id,
       ownerId: u.ownerId,
+      typeId: u.typeId,
       x: u.x,
       y: u.y,
       color: palette[u.ownerId],
@@ -5746,6 +6205,32 @@
     return lines.slice(0, maxLines);
   }
   function drawGrid(ctx, layout) {
+    if (drawGround(ctx, "field", layout.gridX, layout.gridY, layout.cell, layout.cell, 0, 0, layout.gridW, layout.gridH, 5)) {
+      ctx.fillStyle = "rgba(10,14,8,0.14)";
+      for (let y = 0; y < layout.gridH; y++) {
+        for (let x = 0; x < layout.gridW; x++) {
+          if ((x + y) % 2 === 1) {
+            const r = cellRect(layout, x, y);
+            ctx.fillRect(r.x, r.y, r.w, r.h);
+          }
+        }
+      }
+      ctx.strokeStyle = "rgba(10,14,8,0.30)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let x = 0; x <= layout.gridW; x++) {
+        const px2 = Math.round(layout.gridX + x * layout.cell) + 0.5;
+        ctx.moveTo(px2, layout.gridY);
+        ctx.lineTo(px2, layout.gridY + layout.cell * layout.gridH);
+      }
+      for (let y = 0; y <= layout.gridH; y++) {
+        const py = Math.round(layout.gridY + y * layout.cell) + 0.5;
+        ctx.moveTo(layout.gridX, py);
+        ctx.lineTo(layout.gridX + layout.cell * layout.gridW, py);
+      }
+      ctx.stroke();
+      return;
+    }
     for (let y = 0; y < layout.gridH; y++) {
       for (let x = 0; x < layout.gridW; x++) {
         const r = cellRect(layout, x, y);
@@ -5786,27 +6271,44 @@
       ctx.fillStyle = THEME2.target;
       ctx.fillRect(r.x + 1, r.y + 1, r.w - 2, r.h - 2);
     }
-    roundRect2(ctx, x, y, w, h, L.cell * 0.16);
-    ctx.fillStyle = u.color;
-    ctx.fill();
-    ctx.strokeStyle = vm.targets.has(u.id) ? THEME2.targetLine : "rgba(0,0,0,0.45)";
-    ctx.lineWidth = vm.targets.has(u.id) ? 3 : 1.5;
-    ctx.stroke();
+    const spriteSize2 = w * 0.94;
+    const useSprite = hasSprite(u.typeId) && spriteSize2 >= 14;
+    const paintTile = (fill) => {
+      roundRect2(ctx, x, y, w, h, L.cell * 0.16);
+      ctx.fillStyle = fill;
+      ctx.fill();
+      ctx.strokeStyle = vm.targets.has(u.id) ? THEME2.targetLine : useSprite ? u.color : "rgba(0,0,0,0.45)";
+      ctx.lineWidth = vm.targets.has(u.id) ? 3 : useSprite ? 2 : 1.5;
+      ctx.stroke();
+    };
+    paintTile(useSprite ? withAlpha(u.color, 0.34) : u.color);
+    let drawn = null;
+    if (useSprite) {
+      drawn = drawSprite(ctx, u.typeId, u.color, u.ownerId === RAIDER_OWNER2 ? "raider" : "normal", x + w / 2, y + h / 2 + h * 0.02, spriteSize2);
+      if (!drawn) paintTile(u.color);
+    }
     if (u.isActive) {
       roundRect2(ctx, x - 2, y - 2, w + 4, h + 4, L.cell * 0.19);
       ctx.strokeStyle = THEME2.active;
       ctx.lineWidth = 3;
       ctx.stroke();
     }
-    ctx.fillStyle = "#0e1217";
-    ctx.font = font2(L.cell * 0.32, "bold");
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText(u.code, x + w / 2, y + h / 2 + L.cell * 0.02);
+    if (!drawn) {
+      ctx.fillStyle = "#0e1217";
+      ctx.font = font2(L.cell * 0.32, "bold");
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(u.code, x + w / 2, y + h / 2 + L.cell * 0.02);
+    }
     const ix = x + w * 0.1;
     const iy = y + h - h * 0.3;
     const is = Math.max(3, L.cell * 0.075);
-    ctx.fillStyle = "rgba(14,18,23,0.85)";
+    if (drawn) {
+      roundRect2(ctx, ix - 2, iy - 2, is * 2 + 5.5, is * 2 + 5.5, 3);
+      ctx.fillStyle = "rgba(14,18,23,0.78)";
+      ctx.fill();
+    }
+    ctx.fillStyle = drawn ? "#e8edf3" : "rgba(14,18,23,0.85)";
     if (u.formationType === "square") {
       for (let a = 0; a < 2; a++) for (let b = 0; b < 2; b++) ctx.fillRect(ix + a * (is + 1.5), iy + b * (is + 1.5), is, is);
     } else {
@@ -8417,10 +8919,10 @@ service cloud.firestore {
         if (!requiredOwners(state).includes(me)) return fail9("not_required", "The AI is playing for you right now.");
         if (state.plan.commits[me]) return fail9("already_submitted", "You have already sent your orders this turn.");
         const salt = randomHex(12);
-        const hash = sha256(canonicalJson(orders) + salt);
+        const hash2 = sha256(canonicalJson(orders) + salt);
         pending = { turn: g.turn, orders, salt };
         if (pendingStore) await pendingStore.set(pendingKey(code, me), JSON.stringify(pending));
-        return append("commit", { turn: g.turn, hash }, me);
+        return append("commit", { turn: g.turn, hash: hash2 }, me);
       },
       // One action in one battle. Checked here first, so an impossible action is
       // never written to the list.
