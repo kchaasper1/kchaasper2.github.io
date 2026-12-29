@@ -51,6 +51,7 @@
 // the turn status) are exported so they can be tested without a canvas. See
 // overworldUISelfTest().
 
+import { drawSprite, drawGround, hasSprite, spriteSize, withAlpha } from "./sprites.js";
 import { CONFIG } from "./config.js";
 import { getUnitType, listHireableTypes } from "./unitTypes.js";
 import { distanceSq, isqrt, getMoveDistance, tileToPoint, pointToTile } from "./overworld.js";
@@ -61,6 +62,8 @@ import { getRosterUsage, getAuthorityPool, armyUnitCount, MAX_STACKS_PER_ARMY } 
 const S = CONFIG.OVERWORLD.SUBTILES_PER_TILE;
 const DIRS = CONFIG.FACING.DIRECTIONS;
 const VECTORS = CONFIG.FACING.VECTORS;
+// The enemy raiders get their own picture (see sprites.js).
+const RAIDER_OWNER = CONFIG.MAP_GENERATION.ENEMY_OWNER_ID;
 const TRANSFER_RANGE = CONFIG.OVERWORLD.TRANSFER_RANGE * S;
 
 const THEME = {
@@ -1112,7 +1115,35 @@ function drawMap(ctx, vm, game) {
   ctx.fillStyle = THEME.field;
   ctx.fillRect(a.x, a.y, b.x - a.x, b.y - a.y);
   const tile = cam.zoom;
-  if (tile >= 12) {
+  // Meadow tiles (only the part of the field that is on screen is drawn).
+  let groundDrawn = false;
+  if (tile >= 8) {
+    const i0 = Math.max(0, Math.floor((rect.x - a.x) / tile));
+    const j0 = Math.max(0, Math.floor((rect.y - a.y) / tile));
+    const i1 = Math.min(game.world.widthTiles, Math.ceil((rect.x + rect.w - a.x) / tile));
+    const j1 = Math.min(game.world.heightTiles, Math.ceil((rect.y + rect.h - a.y) / tile));
+    if (i1 > i0 && j1 > j0) groundDrawn = drawGround(ctx, "grass", a.x + i0 * tile, a.y + j0 * tile, tile, tile, i0, j0, i1 - i0, j1 - j0);
+    if (groundDrawn && tile >= 22) {
+      // a very faint grid, so distances can still be judged by eye
+      ctx.strokeStyle = "rgba(10,30,10,0.09)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let i = i0; i <= i1; i++) {
+        const x = Math.round(a.x + i * tile) + 0.5;
+        ctx.moveTo(x, Math.max(a.y, rect.y));
+        ctx.lineTo(x, Math.min(b.y, rect.y + rect.h));
+      }
+      for (let j = j0; j <= j1; j++) {
+        const y = Math.round(a.y + j * tile) + 0.5;
+        ctx.moveTo(Math.max(a.x, rect.x), y);
+        ctx.lineTo(Math.min(b.x, rect.x + rect.w), y);
+      }
+      ctx.stroke();
+    }
+  }
+  if (groundDrawn) {
+    // nothing more to paint for the ground
+  } else if (tile >= 12) {
     ctx.strokeStyle = THEME.grid;
     ctx.lineWidth = 1;
     ctx.beginPath();
@@ -1240,6 +1271,36 @@ function drawVillage(ctx, vm, v) {
   const h = vm.villageHalf;
   const x = v.x;
   const y = v.y;
+  const pic = drawSprite(ctx, "village", v.color, "normal", x, y, h * 2.4, 16);
+  if (pic) {
+    if (v.isSelected) {
+      ctx.strokeStyle = THEME.gold;
+      ctx.lineWidth = 3;
+      ctx.strokeRect(pic.x - 2, pic.y - 2, pic.w + 4, pic.h + 4);
+    }
+    const labelY = pic.y + pic.h + 2;
+    if (vm.camera.zoom >= 18) {
+      ctx.font = font(11, "bold");
+      ctx.textAlign = "center";
+      ctx.textBaseline = "top";
+      ctx.fillStyle = THEME.text;
+      ctx.shadowColor = "rgba(0,0,0,0.9)";
+      ctx.shadowBlur = 3;
+      ctx.fillText(v.name, x, labelY);
+      if (v.stored > 0) {
+        ctx.fillStyle = v.frozen ? THEME.bad : THEME.gold;
+        ctx.fillText(`${v.frozen ? "frozen " : "+"}${v.stored}`, x, labelY + 13);
+      }
+      ctx.shadowBlur = 0;
+    } else if (v.frozen) {
+      ctx.fillStyle = THEME.bad;
+      ctx.font = font(12, "bold");
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText("!", x, pic.y - 6);
+    }
+    return;
+  }
   // Body and roof
   ctx.fillStyle = v.color;
   ctx.fillRect(x - h * 0.8, y - h * 0.2, h * 1.6, h * 1.0);
@@ -1296,6 +1357,53 @@ function drawMonster(ctx, vm, m) {
 function drawArmy(ctx, vm, a) {
   const r = vm.tokenR;
   drawArrow(ctx, a.x, a.y, a.facing, r, "#f4f7fb");
+  // The picture: a company with a banner (the raiders have their own).
+  const isRaider = a.ownerId === RAIDER_OWNER;
+  ctx.beginPath();
+  ctx.ellipse(a.x, a.y + r * 0.75, r * 0.95, r * 0.35, 0, 0, Math.PI * 2);
+  ctx.fillStyle = "rgba(0,0,0,0.30)";
+  ctx.fill();
+  const pic = drawSprite(ctx, isRaider ? "raiders" : "army", a.color, isRaider ? "raider" : "normal", a.x, a.y - r * 0.1, r * 2.3, 16);
+  if (pic) {
+    if (a.isActor || a.isSelected) {
+      ctx.beginPath();
+      ctx.arc(a.x, a.y, Math.max(r * 1.18, pic.w * 0.52), 0, Math.PI * 2);
+      ctx.lineWidth = a.isActor ? 4 : 3;
+      ctx.strokeStyle = THEME.gold;
+      ctx.stroke();
+    }
+    // The number of units, on a small plate under the picture.
+    const label = String(a.units);
+    ctx.font = font(Math.max(10, r * 0.62), "bold");
+    const tw = ctx.measureText(label).width;
+    const bw = Math.max(r * 0.9, tw + 8);
+    const bh = Math.max(13, r * 0.7);
+    const bx = a.x - bw / 2;
+    const by = pic.y + pic.h - bh * 0.55;
+    roundRect(ctx, bx, by, bw, bh, bh / 2);
+    ctx.fillStyle = "#0b0e12";
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = a.color;
+    ctx.stroke();
+    ctx.fillStyle = THEME.text;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(label, a.x, by + bh / 2 + 0.5);
+    if (a.wounded) {
+      ctx.beginPath();
+      ctx.arc(a.x + r * 0.95, a.y - r * 0.95, Math.max(3, r * 0.25), 0, Math.PI * 2);
+      ctx.fillStyle = THEME.bad;
+      ctx.fill();
+    }
+    if (a.hasOrder) {
+      ctx.beginPath();
+      ctx.arc(a.x - r * 0.95, a.y - r * 0.95, Math.max(3, r * 0.22), 0, Math.PI * 2);
+      ctx.fillStyle = THEME.gold;
+      ctx.fill();
+    }
+    return;
+  }
   ctx.beginPath();
   ctx.arc(a.x, a.y, r, 0, Math.PI * 2);
   ctx.fillStyle = a.color;
