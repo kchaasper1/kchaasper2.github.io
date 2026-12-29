@@ -54,6 +54,7 @@
 
 import { CONFIG } from "./config.js";
 import { getUnitType } from "./unitTypes.js";
+import { drawSprite, drawGround, hasSprite, withAlpha } from "./sprites.js";
 import { statsAtLevel } from "./progression.js";
 import { totalHealth } from "./battleRules.js";
 import {
@@ -67,6 +68,8 @@ import {
 
 const DIRS = CONFIG.FACING.DIRECTIONS;
 const VECTORS = CONFIG.FACING.VECTORS;
+// The enemy raiders wear dark gear (see sprites.js); everyone else, their own colour.
+const RAIDER_OWNER = CONFIG.MAP_GENERATION.ENEMY_OWNER_ID;
 
 const THEME = {
   bg: "#12161c",
@@ -260,6 +263,7 @@ export function buildViewModel({
   const units = listLivingUnits(state).map((u) => ({
     id: u.id,
     ownerId: u.ownerId,
+    typeId: u.typeId,
     x: u.x,
     y: u.y,
     color: palette[u.ownerId],
@@ -417,6 +421,33 @@ function wrapText(ctx, text, maxWidth, maxLines) {
 }
 
 function drawGrid(ctx, layout) {
+  // Trodden-earth tiles, with every other cell a little darker so the grid reads.
+  if (drawGround(ctx, "field", layout.gridX, layout.gridY, layout.cell, layout.cell, 0, 0, layout.gridW, layout.gridH, 5)) {
+    ctx.fillStyle = "rgba(10,14,8,0.14)";
+    for (let y = 0; y < layout.gridH; y++) {
+      for (let x = 0; x < layout.gridW; x++) {
+        if ((x + y) % 2 === 1) {
+          const r = cellRect(layout, x, y);
+          ctx.fillRect(r.x, r.y, r.w, r.h);
+        }
+      }
+    }
+    ctx.strokeStyle = "rgba(10,14,8,0.30)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let x = 0; x <= layout.gridW; x++) {
+      const px = Math.round(layout.gridX + x * layout.cell) + 0.5;
+      ctx.moveTo(px, layout.gridY);
+      ctx.lineTo(px, layout.gridY + layout.cell * layout.gridH);
+    }
+    for (let y = 0; y <= layout.gridH; y++) {
+      const py = Math.round(layout.gridY + y * layout.cell) + 0.5;
+      ctx.moveTo(layout.gridX, py);
+      ctx.lineTo(layout.gridX + layout.cell * layout.gridW, py);
+    }
+    ctx.stroke();
+    return;
+  }
   for (let y = 0; y < layout.gridH; y++) {
     for (let x = 0; x < layout.gridW; x++) {
       const r = cellRect(layout, x, y);
@@ -462,12 +493,23 @@ function drawUnit(ctx, vm, u) {
     ctx.fillRect(r.x + 1, r.y + 1, r.w - 2, r.h - 2);
   }
 
-  roundRect(ctx, x, y, w, h, L.cell * 0.16);
-  ctx.fillStyle = u.color;
-  ctx.fill();
-  ctx.strokeStyle = vm.targets.has(u.id) ? THEME.targetLine : "rgba(0,0,0,0.45)";
-  ctx.lineWidth = vm.targets.has(u.id) ? 3 : 1.5;
-  ctx.stroke();
+  // The picture, when the cell is big enough to show it; else the plain tile.
+  const spriteSize = w * 0.94;
+  const useSprite = hasSprite(u.typeId) && spriteSize >= 14;
+  const paintTile = (fill) => {
+    roundRect(ctx, x, y, w, h, L.cell * 0.16);
+    ctx.fillStyle = fill;
+    ctx.fill();
+    ctx.strokeStyle = vm.targets.has(u.id) ? THEME.targetLine : useSprite ? u.color : "rgba(0,0,0,0.45)";
+    ctx.lineWidth = vm.targets.has(u.id) ? 3 : useSprite ? 2 : 1.5;
+    ctx.stroke();
+  };
+  paintTile(useSprite ? withAlpha(u.color, 0.34) : u.color);
+  let drawn = null;
+  if (useSprite) {
+    drawn = drawSprite(ctx, u.typeId, u.color, u.ownerId === RAIDER_OWNER ? "raider" : "normal", x + w / 2, y + h / 2 + h * 0.02, spriteSize);
+    if (!drawn) paintTile(u.color); // no canvas support: back to the plain tile
+  }
 
   if (u.isActive) {
     roundRect(ctx, x - 2, y - 2, w + 4, h + 4, L.cell * 0.19);
@@ -476,18 +518,26 @@ function drawUnit(ctx, vm, u) {
     ctx.stroke();
   }
 
-  // Type code
-  ctx.fillStyle = "#0e1217";
-  ctx.font = font(L.cell * 0.32, "bold");
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillText(u.code, x + w / 2, y + h / 2 + L.cell * 0.02);
+  // Type code (only on the plain tile: a picture shows the type by itself)
+  if (!drawn) {
+    ctx.fillStyle = "#0e1217";
+    ctx.font = font(L.cell * 0.32, "bold");
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(u.code, x + w / 2, y + h / 2 + L.cell * 0.02);
+  }
 
   // Formation icon (bottom left): square = 2x2 blocks, line = two bars
   const ix = x + w * 0.1;
   const iy = y + h - h * 0.3;
   const is = Math.max(3, L.cell * 0.075);
-  ctx.fillStyle = "rgba(14,18,23,0.85)";
+  if (drawn) {
+    // a small dark plate so the icon can be read over the picture
+    roundRect(ctx, ix - 2, iy - 2, is * 2 + 5.5, is * 2 + 5.5, 3);
+    ctx.fillStyle = "rgba(14,18,23,0.78)";
+    ctx.fill();
+  }
+  ctx.fillStyle = drawn ? "#e8edf3" : "rgba(14,18,23,0.85)";
   if (u.formationType === "square") {
     for (let a = 0; a < 2; a++) for (let b = 0; b < 2; b++) ctx.fillRect(ix + a * (is + 1.5), iy + b * (is + 1.5), is, is);
   } else {
